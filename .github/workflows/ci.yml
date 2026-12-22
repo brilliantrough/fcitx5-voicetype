@@ -17,7 +17,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfcitx5core-dev extra-cmake-modules cmake ninja-build libasound2-dev
+          sudo apt-get install -y libfcitx5core-dev extra-cmake-modules cmake ninja-build libasound2-dev fcitx5 python3-gi dbus-daemon libglib2.0-bin
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -33,6 +33,9 @@ jobs:
 
       - name: Run tests
         run: cargo test
+
+      - name: Exercise Fcitx5 input gestures without a microphone
+        run: scripts/check-input
 
       - name: Build fcitx5 addon
         run: |

@@ -1,5 +1,16 @@
 # fcitx5-voicetype
 
+## KDE Wayland 桌面分支
+
+保留上游识别服务和配置。触发键由 `[Hotkey]` 决定（本机设为 `0=F8`，未配置时仍是右 Alt）。
+
+- 短按（不足 300 ms）或点击麦克风开始连续听写；再按一次、点击停止，或按一个普通键结束。结束键不会传给应用。系统或应用抢先处理的快捷键除外。
+- 长按说话，松开结束。按 Esc 或点 × 取消。转写期间拦截回车，等文字上屏后再发送。切换输入框会取消本次录音。
+- 在 KDE Wayland 上，安装 Qt 6.5+ 和 LayerShellQt 开发包（Kubuntu：`qt6-base-dev liblayershellqtinterface-dev`），在下方 CMake 配置命令追加 `-DVOICETYPE_BAR=ON`。安装插件、重载输入法后运行 `build/voicetype-bar`。拖动悬浮条可记住位置；灰色表示插件未连接。
+- `scripts/check-input` 用私有会话总线和测试识别结果验证按键、提交及取消，不访问麦克风或云端。桌面控制使用用户会话总线 `org.fcitx.VoiceType`，同一会话的进程可以开始和停止听写。
+
+## 上游说明（默认按键示例）
+
 > 🎙️ **Hold a key, speak, and the text appears at your cursor** — an [fcitx5](https://fcitx-im.org/) addon that streams your voice to 豆包流式语音识别 2.0 (VolcEngine Seed-ASR) and types the result live.
 
 No daemon, no tray icon, no fake keyboard: it is a regular fcitx5 module. Partial results show up as **preedit** while you talk; the final transcript is **committed** when you release the key. Works wherever fcitx5 works (Wayland, X11, any toolkit) and alongside your normal input method (pinyin, keyboard, …).
@@ -92,7 +103,7 @@ Layout: `src/` Rust core (`lib.rs` C ABI, `audio.rs` capture, `volc.rs` protocol
 ## Troubleshooting
 
 - **Nothing happens when holding the key.** Run `python3 scripts/ictest.py 4` while speaking: it drives the addon through fcitx5's DBus frontend and prints what fcitx5 sends back (`UpdateFormattedPreedit` partials, `CommitString` final). If it prints `press handled = False`, the hotkey did not match: the `[Hotkey]` section must be a list (`0=Alt_R`), not `Hotkey=Alt_R`.
-- **Check the log.** Start fcitx5 in a terminal (`fcitx5 -r`) and look for `voicetype: hotkeys …` at startup (config loaded) and `voicetype: session started` / `final …` per utterance. Errors from the recognizer or microphone are logged with `voicetype:` too.
+- **Check the log.** Start fcitx5 in a terminal (`fcitx5 -r`) and look for `voicetype: hotkeys …` at startup (config loaded). Errors from the recognizer or microphone are logged with `voicetype:` too.
 - **`failed to build input stream: ALSA function 'snd_pcm_hw_params' failed with 'No such file or directory'`** — despite the message this is usually not a parameter problem but PipeWire failing to link the stream. Bisect layer by layer: `arecord -D pipewire -f FLOAT_LE -r 44100 -c 2 -d 1 t.wav` reproduces it below fcitx5, and `pw-record -d 1 t.wav` bypasses the ALSA plugin entirely. If `pw-record` says `no target node available`, WirePlumber has no usable default source: set one with `wpctl set-default <id>` (`wpctl status` lists Sources). If the mic's ports show `not available` (`pactl list sources` — no jack detected), WirePlumber refuses to default to it; pin the node in `~/.asoundrc` instead and point `AudioDevice` at it:
   ```
   pcm.pwmic_raw {

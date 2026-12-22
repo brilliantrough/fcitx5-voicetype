@@ -18,6 +18,11 @@ static constexpr char CONF_PATH[] = "conf/voicetype.conf";
 VoiceType::VoiceType(Instance *instance) : instance_(instance) {
     dispatcher_.attach(&instance_->eventLoop());
     reloadConfig();
+    if (bus_.isOpen()) {
+        bus_.attachEventLoop(&instance_->eventLoop());
+        bus_.addObjectVTable("/VoiceType", "org.fcitx.VoiceType", *this);
+        bus_.requestName("org.fcitx.VoiceType", dbus::RequestNameFlag::None);
+    }
     handlers_.emplace_back(instance_->watchEvent(
         EventType::InputContextKeyEvent, EventWatcherPhase::PreInputMethod,
         [this](Event &event) { keyEvent(static_cast<KeyEvent &>(event)); }));
@@ -25,7 +30,16 @@ VoiceType::VoiceType(Instance *instance) : instance_(instance) {
         EventType::InputContextFocusOut, EventWatcherPhase::Default,
         [this](Event &event) {
             auto &e = static_cast<InputContextEvent &>(event);
-            if (session_ && e.inputContext() == ic_.get()) {
+            if (e.inputContext() != ic_.get()) return;
+            consumed_.clear();
+            stop();
+        }));
+    handlers_.emplace_back(instance_->watchEvent(
+        EventType::InputContextCapabilityChanged, EventWatcherPhase::Default,
+        [this](Event &event) {
+            auto &e = static_cast<CapabilityChangedEvent &>(event);
+            if (e.inputContext() == ic_.get() &&
+                e.newFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
                 stop();
             }
         }));
@@ -33,6 +47,7 @@ VoiceType::VoiceType(Instance *instance) : instance_(instance) {
 
 VoiceType::~VoiceType() {
     stop();
+    releaseSlot();
     dispatcher_.detach();
 }
 
@@ -48,51 +63,99 @@ void VoiceType::setConfig(const RawConfig &raw) {
     safeSaveAsIni(config_, CONF_PATH);
 }
 
+std::string VoiceType::state() const {
+    if (mode_ == Mode::Idle) return "idle";
+    return mode_ == Mode::Finishing ? "finishing" : "recording";
+}
+
+bool VoiceType::toggle() {
+    if (!session_) return start(instance_->lastFocusedInputContext(), false);
+    if (mode_ != Mode::Finishing) finish();
+    return true;
+}
+
 void VoiceType::keyEvent(KeyEvent &event) {
-    const Key &key = event.key();
-    const auto &hotkeys = *config_.hotkey;
-    if (!event.isRelease()) {
-        bool hot = std::any_of(hotkeys.begin(), hotkeys.end(), [&](const Key &k) {
-            return k.isModifier() ? key.sym() == k.sym() : key.check(k);
-        });
-        if (!hot) {
-            return;
+    const auto key = event.key();
+    const auto sym = key.sym();
+    // Shift can change the keysym between press and release. Some clients omit keycodes.
+    const int id = event.rawKey().code() ? event.rawKey().code() : -static_cast<int>(sym);
+    const bool owner = event.inputContext() == ic_.get();
+    if (event.isRelease()) {
+        if (!owner) return;
+        auto held = consumed_.find(id);
+        // Without a hardware code, pair the printable stop key even if Shift changed.
+        if (held == consumed_.end() && id < 0 && Key::keySymToUnicode(sym) >= ' ') {
+            held = std::find_if(consumed_.begin(), consumed_.end(), [](int code) {
+                return code < 0 && Key::keySymToUnicode(static_cast<KeySym>(-code)) >= ' ';
+            });
         }
-        if (!session_) {
-            start(event.inputContext());
+        if (held == consumed_.end()) return;
+        const bool releasedTrigger = *held == trigger_;
+        consumed_.erase(held);
+        if (mode_ == Mode::Pressed && releasedTrigger) {
+            if (now(CLOCK_MONOTONIC) - started_ < 300000) {
+                mode_ = Mode::Continuous;
+            } else {
+                finish();
+            }
         }
         event.filterAndAccept();
         return;
     }
-    // Release: the key sym is enough; modifier state is already changing.
-    bool hot = std::any_of(hotkeys.begin(), hotkeys.end(),
-                           [&](const Key &k) { return key.sym() == k.sym(); });
-    if (!hot) {
+    if (owner && consumed_.count(id)) {
+        event.filterAndAccept(); // includes auto-repeat until physical release
         return;
     }
-    if (session_ && !finishing_ && event.inputContext() == ic_.get()) {
+    const auto &keys = *config_.hotkey;
+    const bool hot = std::any_of(keys.begin(), keys.end(), [&](const Key &k) {
+        return k.isModifier() ? sym == k.sym() : key.check(k);
+    });
+    if (session_ && !owner) return;
+    if (session_ && sym == FcitxKey_Escape) {
+        stop();
+    } else if (hot) {
+        if (!session_) {
+            if (!start(event.inputContext(), true)) return;
+            trigger_ = id;
+        } else if (mode_ == Mode::Continuous) {
+            finish();
+        }
+    } else if (mode_ == Mode::Continuous && !key.isModifier()) {
         finish();
+    } else if (mode_ != Mode::Finishing ||
+               (sym != FcitxKey_Return && sym != FcitxKey_KP_Enter)) {
+        return;
     }
+    consumed_.insert(id);
     event.filterAndAccept();
 }
 
-void VoiceType::start(InputContext *ic) {
-    ic->reset(); // drop any pending composition of the active engine
+bool VoiceType::start(InputContext *ic, bool pressed) {
+    if (!ic || !ic->hasFocus() ||
+        ic->capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
+        return false;
+    }
+    if (ic != ic_.get()) consumed_.clear();
+    clearTimer_.reset();
+    ic->reset();
     ic_ = ic->watch();
     partial_.clear();
-    finishing_ = false;
+    started_ = now(CLOCK_MONOTONIC);
+    mode_ = pressed ? Mode::Pressed : Mode::Continuous;
     ctx_ = std::make_unique<Ctx>(Ctx{this, ++gen_});
 
     VtConfig cfg{config_.arkApiKey->c_str(), config_.speechApiKey->c_str(),
                  config_.hotwords->c_str(), config_.context->c_str(),
                  config_.audioDevice->c_str()};
     session_ = vt_session_start(&cfg, &VoiceType::onCoreEvent, ctx_.get());
-    FCITX_INFO() << "voicetype: session started";
     showStatus("🎙", false);
+    changed(state());
+    return true;
 }
 
 void VoiceType::finish() {
-    finishing_ = true;
+    mode_ = Mode::Finishing;
+    changed(state());
     vt_session_finish(session_);
     showStatus("🎙 …", false);
 }
@@ -105,8 +168,10 @@ void VoiceType::stop() {
     vt_session_free(session_); // no callbacks after this returns
     session_ = nullptr;
     ctx_.reset();
-    finishing_ = false;
+    mode_ = Mode::Idle;
+    changed(state());
     clearPanel();
+    partial_.clear();
 }
 
 // Runs on the core's worker thread: hop onto the fcitx event loop.
@@ -123,17 +188,21 @@ void VoiceType::handleEvent(uint64_t gen, int kind, const std::string &text) {
     if (gen != gen_ || !session_) {
         return; // stale event from a session that was already stopped
     }
+    if (kind >= VT_LEVEL_BASE) {
+        if (mode_ != Mode::Finishing) level(kind - VT_LEVEL_BASE);
+        return;
+    }
     switch (kind) {
     case VT_EVENT_PARTIAL:
         partial_ = text;
         showPreedit(text);
         break;
     case VT_EVENT_FINAL: {
-        const std::string &result = text.empty() ? partial_ : text;
-        FCITX_INFO() << "voicetype: final " << result;
+        const std::string result = text.empty() ? std::move(partial_) : text;
         auto *ic = ic_.get();
         stop();
-        if (ic && !result.empty()) {
+        if (ic && ic->hasFocus() && !result.empty() &&
+            !ic->capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
             ic->commitString(result);
         }
         break;
@@ -151,7 +220,7 @@ void VoiceType::showPreedit(const std::string &text) {
     if (!ic) {
         return;
     }
-    Text preedit(text, TextFormatFlag::Underline);
+    Text preedit(text, TextFormatFlags(TextFormatFlag::Underline) | TextFormatFlag::DontCommit);
     preedit.setCursor(text.size());
     auto &panel = ic->inputPanel();
     if (ic->capabilityFlags().test(CapabilityFlag::Preedit)) {

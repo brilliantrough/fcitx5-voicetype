@@ -1,0 +1,15 @@
+#!/bin/sh
+# Private bus and fake core: no desktop input, microphone, credentials or cloud use.
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/config/fcitx5/conf" "$work/data/fcitx5/addon"
+cp fcitx5/voicetype.conf "$work/data/fcitx5/addon/"
+printf '[Hotkey]\n0=F8\n' > "$work/config/fcitx5/conf/voicetype.conf"
+c++ -std=c++20 -fPIC -shared -fvisibility=hidden fcitx5/voicetype.cpp scripts/fixture.cpp \
+    $(pkg-config --cflags --libs Fcitx5Core) -o "$work/libvoicetype.so"
+export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
+export FCITX_ADDON_DIRS="$work:$(pkg-config --variable=libdir Fcitx5Core)/fcitx5"
+unset DISPLAY WAYLAND_DISPLAY FCITX_CONFIG_HOME FCITX_DATA_HOME
+dbus-run-session -- /usr/bin/python3 scripts/check-input.py

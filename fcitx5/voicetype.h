@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <set>
+#include <fcitx-utils/dbus/bus.h>
+#include <fcitx-utils/dbus/objectvtable.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,13 +36,14 @@ void vt_session_free(VtSession *s);
 constexpr int VT_EVENT_PARTIAL = 0;
 constexpr int VT_EVENT_FINAL = 1;
 constexpr int VT_EVENT_ERROR = 2;
+constexpr int VT_LEVEL_BASE = 100; // + peak level, 0..100
 
 FCITX_CONFIGURATION(
     VoiceTypeConfig,
     fcitx::KeyListOption hotkey{
         this,
         "Hotkey",
-        "Push-to-talk key (hold to speak, release to finish)",
+        "Tap to toggle recording, hold to talk",
         {fcitx::Key("Alt_R")},
         fcitx::KeyListConstrain({fcitx::KeyConstrainFlag::AllowModifierOnly,
                                  fcitx::KeyConstrainFlag::AllowModifierLess})};
@@ -55,7 +59,7 @@ FCITX_CONFIGURATION(
         this, "AudioDevice", "Input device name substring (empty = auto)",
         ""};);
 
-class VoiceType : public fcitx::AddonInstance {
+class VoiceType : public fcitx::AddonInstance, public fcitx::dbus::ObjectVTable<VoiceType> {
 public:
     explicit VoiceType(fcitx::Instance *instance);
     ~VoiceType() override;
@@ -73,7 +77,7 @@ private:
     static void onCoreEvent(void *user, int kind, const char *text);
 
     void keyEvent(fcitx::KeyEvent &event);
-    void start(fcitx::InputContext *ic);
+    bool start(fcitx::InputContext *ic, bool pressed);
     void finish();
     void stop();
     void handleEvent(uint64_t gen, int kind, const std::string &text);
@@ -92,7 +96,20 @@ private:
     VtSession *session_ = nullptr;
     std::unique_ptr<Ctx> ctx_;
     uint64_t gen_ = 0;
-    bool finishing_ = false;
+    enum class Mode { Idle, Pressed, Continuous, Finishing };
+    Mode mode_ = Mode::Idle;
+    uint64_t started_ = 0;
+    int trigger_ = 0;
+    std::set<int> consumed_;
+    fcitx::dbus::Bus bus_{fcitx::dbus::BusType::Session};
+    std::string state() const;
+    bool toggle();
+    void cancel() { stop(); }
+    FCITX_OBJECT_VTABLE_METHOD(state, "State", "", "s");
+    FCITX_OBJECT_VTABLE_METHOD(toggle, "Toggle", "", "b");
+    FCITX_OBJECT_VTABLE_METHOD(cancel, "Cancel", "", "");
+    FCITX_OBJECT_VTABLE_SIGNAL(changed, "Changed", "s");
+    FCITX_OBJECT_VTABLE_SIGNAL(level, "Level", "i");
     fcitx::TrackableObjectReference<fcitx::InputContext> ic_;
     std::string partial_;
 };

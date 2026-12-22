@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 pub const VT_EVENT_PARTIAL: c_int = 0;
 pub const VT_EVENT_FINAL: c_int = 1;
 pub const VT_EVENT_ERROR: c_int = 2;
+const VT_LEVEL_BASE: c_int = 100;
 
 /// All strings are NUL-terminated UTF-8; NULL means empty.
 #[repr(C)]
@@ -97,6 +98,7 @@ pub unsafe extern "C" fn vt_session_start(
                     finish_rx,
                     move || drop(stream),
                     |ev| match ev {
+                        volc::Event::Level(peak) => emit(VT_LEVEL_BASE + peak, ""),
                         volc::Event::Partial(t) => emit(VT_EVENT_PARTIAL, &t),
                         volc::Event::Final(t) => emit(VT_EVENT_FINAL, &t),
                     },

@@ -2,7 +2,7 @@
 //! device/config cpal picks and where stream building fails.
 //! Usage: cargo run --example probe [name-substring]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use cpal::{SampleFormat, SizedSample};
 
 fn main() {
     let host = cpal::default_host();
@@ -40,11 +40,7 @@ fn main() {
 fn build<T: SizedSample>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
-where
-    f32: FromSample<T>,
-    T: Sample,
-{
+) -> Result<cpal::Stream, cpal::BuildStreamError> {
     device.build_input_stream(
         config,
         move |_data: &[T], _| {},

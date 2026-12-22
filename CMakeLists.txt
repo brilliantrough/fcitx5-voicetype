@@ -30,5 +30,15 @@ target_link_libraries(voicetype PRIVATE Fcitx5::Core "${RUST_CORE}"
                       ALSA::ALSA Threads::Threads ${CMAKE_DL_LIBS} m)
 target_link_options(voicetype PRIVATE -Wl,--exclude-libs,ALL)
 
+option(VOICETYPE_BAR "Build the KDE Wayland microphone bar" OFF)
+if(VOICETYPE_BAR)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets DBus)
+    find_package(LayerShellQt REQUIRED)
+    add_executable(voicetype-bar bar.cpp)
+    set_target_properties(voicetype-bar PROPERTIES AUTOMOC ON)
+    target_link_libraries(voicetype-bar PRIVATE Qt6::Widgets Qt6::DBus LayerShellQt::Interface)
+    install(TARGETS voicetype-bar DESTINATION bin)
+endif()
+
 install(TARGETS voicetype DESTINATION "${FCITX_INSTALL_ADDONDIR}")
 install(FILES fcitx5/voicetype.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")

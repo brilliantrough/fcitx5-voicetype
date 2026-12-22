@@ -77,6 +77,7 @@ impl Config {
 }
 
 pub enum Event {
+    Level(i32),
     /// Cumulative text recognized so far.
     Partial(String),
     Final(String),
@@ -135,7 +136,23 @@ pub async fn run(
     stop_capture: impl FnOnce(),
     mut on_event: impl FnMut(Event),
 ) -> Result<()> {
-    let (mut write, mut read) = connect(cfg).await?.split();
+    // Stop capture even when the WebSocket handshake is still outstanding.
+    let mut stop_capture = Some(stop_capture);
+    let connection = connect(cfg);
+    tokio::pin!(connection);
+    let mut early_finish = false;
+    let socket = loop {
+        tokio::select! {
+            biased;
+            signal = finish.recv() => {
+                if signal.is_none() { return Ok(()); }
+                if let Some(stop) = stop_capture.take() { stop(); }
+                early_finish = true;
+            }
+            result = &mut connection => break result?,
+        }
+    };
+    let (mut write, mut read) = socket.split();
     write
         .send(Message::Binary(full_request(&request_payload(cfg))?.into()))
         .await
@@ -144,8 +161,8 @@ pub async fn run(
     let mut seq: i32 = 2;
     let mut pcm: Vec<u8> = Vec::new();
     let mut last_text = String::new();
-    let mut stop_capture = Some(stop_capture);
     let mut audio_open = true;
+    let mut metered = 0;
     let mut finished = false;
 
     loop {
@@ -158,16 +175,27 @@ pub async fn run(
             chunk = audio.recv(), if audio_open && !finished => match chunk {
                 Some(chunk) => {
                     pcm.extend_from_slice(&chunk);
+                    if pcm.len() - metered >= 1600 {
+                        let peak = pcm[metered..].chunks_exact(2)
+                            .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs())
+                            .max().unwrap_or(0);
+                        on_event(Event::Level(i32::from(peak) * 100 / 32768));
+                        metered = pcm.len();
+                    }
                     while pcm.len() >= SEGMENT_BYTES {
                         let seg: Vec<u8> = pcm.drain(..SEGMENT_BYTES).collect();
                         write.send(Message::Binary(audio_request(seq, &seg, false)?.into()))
                             .await.context("failed to send audio packet")?;
+                        metered = metered.saturating_sub(SEGMENT_BYTES);
                         seq += 1;
                     }
                 }
                 None => audio_open = false,
             },
-            sig = finish.recv() => {
+            sig = async {
+                if early_finish { Some(()) } else { finish.recv().await }
+            } => {
+                early_finish = false;
                 if sig.is_none() {
                     return Ok(()); // cancelled
                 }
