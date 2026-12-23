@@ -83,7 +83,7 @@ std::string VoiceType::state() const {
 
 bool VoiceType::toggle() {
     if (!session_) return start(instance_->lastFocusedInputContext(), false);
-    if (mode_ == Mode::Polishing) commit(std::move(partial_));
+    if (mode_ == Mode::Polishing) commit(partial_, "skipped");
     else if (mode_ != Mode::Finishing) finish();
     return true;
 }
@@ -132,7 +132,7 @@ void VoiceType::keyEvent(KeyEvent &event) {
             if (!start(event.inputContext(), true)) return;
             trigger_ = id;
         } else if (mode_ == Mode::Polishing) {
-            commit(std::move(partial_));
+            commit(partial_, "skipped");
         } else if (mode_ == Mode::Continuous) {
             finish();
         }
@@ -176,12 +176,20 @@ void VoiceType::finish() {
     showStatus("🎙 …", false);
 }
 
-void VoiceType::commit(std::string text) {
+void VoiceType::commit(std::string text, std::string reason) {
+    const bool polishing = mode_ == Mode::Polishing;
+    const auto ms = polishing ? (now(CLOCK_MONOTONIC) - started_) / 1000 : 0;
+    std::string raw = polishing ? std::move(partial_) : text;
+    if (reason.empty()) {
+        reason = !polishing ? "raw" : (text == raw ? "unchanged" : "edited");
+    }
     auto *ic = ic_.get();
     stop();
     if (ic && ic->hasFocus() && !text.empty() &&
         !ic->capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
         ic->commitString(text);
+        // Unicast only: a normal D-Bus signal would broadcast dictation.
+        deliveredTo("org.fcitx.VoiceType.Bar", raw, text, reason, static_cast<uint32_t>(ms));
     }
 }
 
@@ -225,25 +233,25 @@ void VoiceType::handleEvent(uint64_t gen, int kind, const std::string &text) {
     case VT_EVENT_POLISHING:
         partial_ = text;
         mode_ = Mode::Polishing;
+        started_ = now(CLOCK_MONOTONIC);
         showPreedit(text);
         showStatus("正在润色…", false);
         // Bound the entire stage independently of file access and the HTTP worker.
         clearTimer_ = instance_->eventLoop().addTimeEvent(
             CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + 5000000, 0,
             [this, gen](EventSourceTime *, uint64_t) {
-                handleEvent(gen, VT_EVENT_FALLBACK, {});
+                handleEvent(gen, VT_EVENT_FALLBACK, "timeout");
                 return false;
             });
         changed(state());
         break;
     case VT_EVENT_FINAL:
-        commit(text.empty() ? std::move(partial_) : text);
+        commit(text.empty() ? partial_ : text, text.empty() ? "draft" : "");
         break;
     case VT_EVENT_FALLBACK:
     case VT_EVENT_ERROR:
         if (mode_ == Mode::Polishing) {
-            commit(std::move(partial_));
-            fallback();
+            commit(partial_, kind == VT_EVENT_FALLBACK ? text : "api");
             break;
         }
         FCITX_ERROR() << "voicetype: " << text;

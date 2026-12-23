@@ -52,6 +52,11 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
         path = create('a:0')
         other = create('b:0')
         commits = []
+        reports = []
+        assert call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                    'RequestName', GLib.Variant('(su)', [(voice + '.Bar'), 0])) == (1,)
+        bus.signal_subscribe(voice, voice, 'Delivered', '/VoiceType', None, Gio.DBusSignalFlags.NONE,
+                             lambda *a: reports.append(a[5].unpack()))
         bus.signal_subscribe(frontend, ic, 'CommitString', path, None, Gio.DBusSignalFlags.NONE,
                              lambda *a: commits.append(a[5].unpack()[0]))
         call(frontend, path, ic, 'FocusIn')
@@ -102,6 +107,7 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
         tap(f8)
         tap(enter)
         check(7)
+        assert reports[-1][:3] == ('原文', '测试完成', 'edited'), reports
         action.write_text('wait')
         for k in (esc, f8):
             tap(f8)
@@ -113,12 +119,24 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
         tap(f8)
         tap(enter)
         assert control() == ('polishing',)
-        time.sleep(5.2)
+        deadline = time.monotonic() + 6
+        while control() == ('polishing',) and time.monotonic() < deadline:
+            time.sleep(0.025)
         check(7, ['原文', '原文'])
+        assert reports[-2][2] == 'skipped'
+        assert reports[-1][2] == 'timeout' and 4900 <= reports[-1][3] < 6000
         action.write_text('fail')
         tap(f8)
         tap(enter)
         check(7, ['原文'] * 3)
+        assert reports[-1][2] == 'api'
+        for count, (case, reason) in enumerate([('same', 'unchanged'), ('reject', 'rejected')], 4):
+            action.write_text(case)
+            tap(f8)
+            tap(enter)
+            check(7, ['原文'] * count)
+            assert reports[-1][:3] == ('原文', '原文', reason)
+        assert len(reports) == len(commits)
         print('PASS: tap, hold, repeat, Enter, ordinary key, Esc, panel, focus loss, polish, skip, fallback')
     finally:
         if server.poll() is None:

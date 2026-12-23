@@ -18,30 +18,7 @@
 #include <fcitx/inputcontext.h>
 #include <fcitx/instance.h>
 
-// C ABI of the Rust core (src/lib.rs).
-extern "C" {
-struct Mic;
-Mic *vt_mic_new(const char *device);
-void vt_mic_free(Mic *mic);
-struct VtConfig {
-    const char *ark_api_key;
-    const char *speech_api_key;
-    const char *hotwords;
-    const char *context;
-    const Mic *mic;
-};
-struct VtSession;
-using VtCallback = void (*)(void *user, int kind, const char *text);
-VtSession *vt_session_start(const VtConfig *cfg, VtCallback cb, void *user);
-void vt_session_finish(VtSession *s);
-void vt_session_free(VtSession *s);
-}
-constexpr int VT_EVENT_PARTIAL = 0;
-constexpr int VT_EVENT_FINAL = 1;
-constexpr int VT_EVENT_ERROR = 2;
-constexpr int VT_EVENT_POLISHING = 3;
-constexpr int VT_EVENT_FALLBACK = 4;
-constexpr int VT_LEVEL_BASE = 100; // + peak level, 0..100
+#include "core_api.h"
 
 FCITX_CONFIGURATION(
     VoiceTypeConfig,
@@ -85,7 +62,7 @@ private:
     bool start(fcitx::InputContext *ic, bool pressed);
     void finish();
     void stop();
-    void commit(std::string text);
+    void commit(std::string text, std::string reason = {});
     void handleEvent(uint64_t gen, int kind, const std::string &text);
     void showPreedit(const std::string &text);
     void showStatus(const std::string &text, bool autoClear);
@@ -118,7 +95,7 @@ private:
     FCITX_OBJECT_VTABLE_METHOD(toggle, "Toggle", "", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancel, "Cancel", "", "");
     FCITX_OBJECT_VTABLE_SIGNAL(changed, "Changed", "s");
-    FCITX_OBJECT_VTABLE_SIGNAL(fallback, "Fallback", "");
+    FCITX_OBJECT_VTABLE_SIGNAL(delivered, "Delivered", "sssu");
     FCITX_OBJECT_VTABLE_SIGNAL(level, "Level", "i");
     fcitx::TrackableObjectReference<fcitx::InputContext> ic_;
     std::string partial_;

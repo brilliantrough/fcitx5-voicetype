@@ -6,6 +6,10 @@
 #include <QDBusServiceWatcher>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QStandardPaths>
 #include <QMouseEvent>
 #include <QPainter>
@@ -31,10 +35,89 @@ class Bar : public QWidget {
     QFile enabled{config + "polish.enabled"};
     Layer *layer;
     QPoint position, press;
+    QString pressedMode;
     bool dragging = false;
     QString mode = "offline";
     QElapsedTimer elapsed;
-    QTimer clock, hint;
+    QTimer clock, hint, notice;
+    QString summary;
+    QWidget comparison{nullptr, Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus | Qt::Tool};
+    QLabel title;
+    QPlainTextEdit before, after;
+
+    void resizeBar() {
+        const bool compact = mode == "idle" || mode == "offline";
+        const int noticeWidth = 118 + QFontMetrics(QFont("Sans Serif", 10, QFont::Medium)).horizontalAdvance(summary);
+        setFixedSize(notice.isActive() ? noticeWidth : (compact ? 99 : 210), 44);
+        layer->setDesiredSize(size());
+        place(settings.value("position", position).toPoint());
+    }
+
+    void setupComparison() {
+        comparison.setAttribute(Qt::WA_ShowWithoutActivating);
+        comparison.setObjectName("comparison");
+        auto *outer = new QVBoxLayout(&comparison);
+        outer->setContentsMargins(0, 0, 0, 0);
+        auto *card = new QWidget;
+        card->setObjectName("card");
+        outer->addWidget(card);
+        comparison.setStyleSheet(
+            "#card{background:#1b1f29;border:1px solid #424956;border-radius:14px;}"
+            "QLabel{color:#a9b5c9;font-size:14px;} QLabel#title{color:#82ebcf;font-weight:600;}"
+            "QPlainTextEdit{color:#f1f5f9;background:#252b37;border:0;border-radius:8px;padding:8px;font-size:15px;}"
+            "QPushButton{color:#e2e8f0;background:#343c49;padding:6px 12px;border-radius:6px;}"
+            "QPushButton:hover{background:#495466;}");
+        card->setAttribute(Qt::WA_StyledBackground);
+        comparison.setAttribute(Qt::WA_TranslucentBackground);
+        auto *layout = new QVBoxLayout(card);
+        layout->setContentsMargins(18, 16, 18, 18);
+        layout->setSpacing(9);
+        auto *row = new QHBoxLayout;
+        layout->addLayout(row);
+        title.setObjectName("title");
+        row->addWidget(&title, 1);
+        auto *clear = new QPushButton("清除");
+        auto *close = new QPushButton("关闭");
+        row->addWidget(clear);
+        row->addWidget(close);
+        connect(close, &QPushButton::clicked, &comparison, &QWidget::hide);
+        connect(clear, &QPushButton::clicked, this, [this] {
+            comparison.hide();
+            summary.clear();
+            before.clear();
+            after.clear();
+            notice.stop();
+            resizeBar();
+        });
+        for (auto *box : {&before, &after}) {
+            const QString name = box == &before ? "语音识别原文" : "实际上屏文字";
+            layout->addWidget(new QLabel(name));
+            box->setReadOnly(true);
+            box->setUndoRedoEnabled(false);
+            box->setTextInteractionFlags(Qt::NoTextInteraction);
+            box->setAccessibleName(name);
+            layout->addWidget(box, 1);
+        }
+        comparison.setFixedSize(580, 420);
+        comparison.winId();
+        auto *panel = Layer::get(comparison.windowHandle());
+        panel->setScope("voicetype-compare");
+        panel->setAnchors(Layer::AnchorNone);
+        panel->setDesiredSize(comparison.size());
+        panel->setLayer(Layer::LayerOverlay);
+        panel->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+    }
+
+    void toggleComparison() {
+        if (comparison.isVisible()) {
+            comparison.hide();
+        } else if (summary.isEmpty()) {
+            message("暂无听写记录");
+        } else {
+            title.setText(summary);
+            comparison.show();
+        }
+    }
     std::array<int, 14> peaks{};
 
     void place(QPoint p) {
@@ -65,6 +148,8 @@ private slots:
     void state(const QString &next) {
         mode = next;
         hint.stop();
+        notice.stop();
+        comparison.hide();
         if (mode == "recording") {
             elapsed.start();
             peaks.fill(0);
@@ -72,10 +157,7 @@ private slots:
         } else {
             clock.stop();
         }
-        const bool compact = mode == "idle" || mode == "offline";
-        setFixedSize(compact ? 99 : 210, 44);
-        layer->setDesiredSize(size());
-        place(settings.value("position", position).toPoint());
+        resizeBar();
         setAccessibleName(mode == "recording" ? "停止语音输入" : mode == "polishing" ? "跳过润色，使用原文" : "语音输入与 AI 润色");
     }
 
@@ -83,7 +165,24 @@ private slots:
         state(text);
         hint.start(1500);
     }
-    void fallback() { message("已用原文"); }
+    void delivered(const QString &raw, const QString &text, const QString &reason, uint ms) {
+        static const QHash<QString, QString> labels{
+            {"edited", "润色完成"}, {"unchanged", "原文无需修改"},
+            {"skipped", "跳过润色"}, {"raw", "原文模式"}, {"draft", "仅收到草稿"},
+            {"timeout", "润色超时"}, {"rejected", "未通过检查"},
+            {"config", "配置异常"}, {"api", "接口异常"}};
+        before.setPlainText(raw);
+        after.setPlainText(text);
+        summary = labels.value(reason, "已用原文");
+        if (reason != "raw" && reason != "draft") {
+            if (reason != "edited" && reason != "unchanged") summary += " · 已用原文";
+            summary += QString(" · %1 秒").arg(ms / 1000.0, 0, 'f', 2);
+        }
+        if (mode == "idle" && reason != "raw") {
+            notice.start(2600);
+            resizeBar();
+        }
+    }
 
     void level(int value) {
         if (mode != "recording") return;
@@ -107,12 +206,15 @@ public:
         position = {screen()->size().width() / 2 - 33, screen()->size().height() - 116};
         connect(screen(), &QScreen::geometryChanged, this, [this]{ place(position); });
         connect(&clock, &QTimer::timeout, this, qOverload<>(&Bar::update));
+        setupComparison();
+        notice.setSingleShot(true);
+        connect(&notice, &QTimer::timeout, this, &Bar::resizeBar);
         hint.setSingleShot(true);
         connect(&hint, &QTimer::timeout, this, [this]{ request("State"); });
         connect(&watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
                 [this]{ request("State"); });
         bus.connect(service, path, service, "Changed", this, SLOT(state(QString)));
-        bus.connect(service, path, service, "Fallback", this, SLOT(fallback()));
+        bus.connect(service, path, service, "Delivered", this, SLOT(delivered(QString,QString,QString,uint)));
         bus.connect(service, path, service, "Level", this, SLOT(level(int)));
         state("offline");
         request("State");
@@ -120,6 +222,7 @@ public:
 
     void mousePressEvent(QMouseEvent *e) override {
         press = e->pos();
+        pressedMode = mode;
         dragging = false;
     }
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -130,12 +233,19 @@ public:
         place(position + delta);
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
+        if (pressedMode != mode) return;
+        if (e->button() == Qt::RightButton && mode == "idle") {
+            toggleComparison();
+            return;
+        }
         if (e->button() != Qt::LeftButton) return;
         if (dragging) {
             settings.setValue("position", position);
         } else if (mode == "offline") {
             request("State");
-        } else if (mode == "idle" && press.x() >= 62) {
+        } else if (pressedMode == "idle" && press.x() >= 99) {
+            toggleComparison();
+        } else if (pressedMode == "idle" && press.x() >= 62 && press.x() < 99) {
             if (enabled.exists()) {
                 if (!enabled.remove()) message("切换失败");
             } else if (!QFile::exists(config + "ark.json")) {
@@ -184,6 +294,11 @@ public:
             };
             star(76,24,10);
             star(85,15,4);
+            if (notice.isActive()) {
+                p.setPen(Qt::white);
+                p.setFont(QFont("Sans Serif", 10, QFont::Medium));
+                p.drawText(97,0,width()-107,44,Qt::AlignCenter,summary);
+            }
             return;
         }
         p.setFont(QFont("Sans Serif", 10, QFont::Medium));

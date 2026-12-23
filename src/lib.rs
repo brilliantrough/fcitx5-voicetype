@@ -130,7 +130,7 @@ pub unsafe extern "C" fn vt_session_start(
                                 emit(VT_EVENT_POLISHING, &raw);
                                 match polish::edit(&raw, &cfg.hotwords).await {
                                     Ok(text) => emit(VT_EVENT_FINAL, &text),
-                                    Err(_) => emit(VT_EVENT_FALLBACK, ""),
+                                    Err(error) => emit(VT_EVENT_FALLBACK, polish::reason(&error)),
                                 }
                             } else {
                                 emit(VT_EVENT_FINAL, &raw);
