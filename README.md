@@ -2,6 +2,18 @@
 
 ## KDE Wayland 桌面分支
 
+这是 [peter209393/fcitx5-voicetype](https://github.com/peter209393/fcitx5-voicetype) 的桌面版 Fork，沿用 [MIT 许可](LICENSE)。短按快捷键或点击悬浮麦克风开始听写，长按则松手结束。豆包在线识别语音，Fcitx5 把文字送到当前输入框，不模拟按键，也不占用剪贴板。
+
+`desktop` 是默认开发分支。安装请看 [Install](#install) 和 [Configure](#configure)；需要悬浮条时，请先看[录音与快捷键](#录音与快捷键)中的额外依赖和构建选项。配置语音密钥后，插件会常驻采集最近 500 ms 的音频，待机不上传。
+
+### Roadmap
+
+以下功能尚未实现，按计划优先级排列。每项的验收条件和进展见对应 Issue。
+
+1. [一键安装、升级与跨机器迁移](https://github.com/brilliantrough/fcitx5-voicetype/issues/1)：保留已有配置，支持回滚和卸载。
+2. [个人纠错词库](https://github.com/brilliantrough/fcitx5-voicetype/issues/2)：记住用户确认的术语和同音词修正，避免误改刻意引用的原话。
+3. [长语音停顿预润色](https://github.com/brilliantrough/fcitx5-voicetype/issues/3)：利用自然停顿减少录音结束后的等待，同时评估额外调用费用。
+
 ### 豆包文本润色（可选）
 
 在 `~/.config/VoiceType/ark.json` 中配置火山方舟北京区的 `model` 和 `api_key` 两个 JSON 字符串字段，权限设为 0600。与豆包语音 Key 分开，文字调用另计费。使用支持关闭深度思考的 Chat Completions 模型。
@@ -16,7 +28,7 @@
 
 ### 录音与快捷键
 
-保留上游识别服务和配置。触发键由 `[Hotkey]` 决定（本机设为 `0=F8`，未配置时仍是右 Alt）。
+保留上游识别服务和配置。触发键由 `[Hotkey]` 决定（例如 `0=F8`，未配置时仍是右 Alt）。
 
 - 配置密钥后，插件加载时即打开麦克风。待机只在内存中循环保留最近 500 ms，KDE 会持续显示麦克风使用中。触发后才连接豆包，先发送预录再发送实时音频；结束或取消后恢复本地缓冲。关闭悬浮条不会停用麦克风，要停采请禁用 Voice Type 插件并重启 Fcitx5。
 - 短按（不足 300 ms）或点击麦克风开始连续听写；再按一次、点击停止，或按一个普通键结束。结束键不会传给应用。系统或应用抢先处理的快捷键除外。
@@ -30,7 +42,7 @@
 
 No daemon, no tray icon, no fake keyboard: it is a regular fcitx5 module. Partial results show up as **preedit** while you talk; the final transcript is **committed** when you release the key. Works wherever fcitx5 works (Wayland, X11, any toolkit) and alongside your normal input method (pinyin, keyboard, …).
 
-[![CI](https://github.com/peter209393/fcitx5-voicetype/actions/workflows/ci.yml/badge.svg)](https://github.com/peter209393/fcitx5-voicetype/actions/workflows/ci.yml)
+[![Upstream CI](https://github.com/peter209393/fcitx5-voicetype/actions/workflows/ci.yml/badge.svg)](https://github.com/peter209393/fcitx5-voicetype/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20fcitx5%20%E2%89%A5%205.1-informational)
 
