@@ -1,3 +1,13 @@
 /target
 /build
 /.pi
+/.cache/
+/compile_commands.json
+__pycache__/
+ark.json
+corrections.json
+polish.enabled
+**/conf/voicetype.conf
+.env
+*.wav
+*.pcm

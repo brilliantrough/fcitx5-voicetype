@@ -1,0 +1,31 @@
+#!/bin/sh
+# Fetch locked dependencies once before running the offline gate.
+set -eu
+cd "$(dirname "$0")/.."
+# Exercise Cargo's target-specific output path, not a stale target/debug library.
+CARGO_BUILD_TARGET=$(rustc --print host-tuple)
+export CARGO_BUILD_TARGET
+export CARGO_NET_OFFLINE=true
+
+printf '%s\n' '== Source and static checks =='
+python3 -I scripts/checks/check_assets.py
+shellcheck scripts/check scripts/check-input
+if command -v pyflakes3 >/dev/null; then
+    pyflakes3 scripts
+else
+    pyflakes scripts
+fi
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+
+printf '%s\n' '== Offline behavior =='
+cargo test --locked
+scripts/check-input
+scripts/check-input --core
+
+printf '%s\n' '== Release plugin and Wayland bar =='
+unset CARGO_BUILD_TARGET
+cmake -B build/check -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOICETYPE_BAR=ON \
+    -DCMAKE_CXX_FLAGS='-Wall -Wextra -Werror'
+cmake --build build/check
+printf '%s\n' 'PASS: offline checks' 'SKIP: real microphone, paid services, desktop interaction and human review'

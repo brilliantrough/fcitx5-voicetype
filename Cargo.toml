@@ -9,6 +9,9 @@ license = "MIT"
 name = "voice_type_core"
 crate-type = ["staticlib", "rlib"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(voicetype_fixture)'] }
+
 [dependencies]
 anyhow = "1"
 cpal = "0.15"

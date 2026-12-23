@@ -18,7 +18,7 @@ file(GLOB_RECURSE RUST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.rs")
 add_custom_command(
     OUTPUT "${RUST_CORE}"
     COMMAND ${CMAKE_COMMAND} -E env "CARGO_TARGET_DIR=${CARGO_TARGET_DIR}"
-            cargo build --release --manifest-path "${CMAKE_SOURCE_DIR}/Cargo.toml"
+            cargo build --locked --release --manifest-path "${CMAKE_SOURCE_DIR}/Cargo.toml"
     DEPENDS ${RUST_SOURCES} "${CMAKE_SOURCE_DIR}/Cargo.toml" "${CMAKE_SOURCE_DIR}/Cargo.lock"
     COMMENT "cargo build --release (voice_type_core)"
     VERBATIM)
@@ -28,7 +28,7 @@ add_library(voicetype MODULE fcitx5/voicetype.cpp)
 add_dependencies(voicetype voice_type_core)
 target_link_libraries(voicetype PRIVATE Fcitx5::Core "${RUST_CORE}"
                       ALSA::ALSA Threads::Threads ${CMAKE_DL_LIBS} m)
-target_link_options(voicetype PRIVATE -Wl,--exclude-libs,ALL)
+target_link_options(voicetype PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,defs)
 
 option(VOICETYPE_BAR "Build the KDE Wayland microphone bar" OFF)
 if(VOICETYPE_BAR)

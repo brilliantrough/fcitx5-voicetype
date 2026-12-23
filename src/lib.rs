@@ -15,6 +15,18 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
+// Reject a stale production library before the input harness starts Fcitx.
+#[cfg(voicetype_fixture)]
+#[no_mangle]
+pub static VT_OFFLINE_FIXTURE: u8 = 1;
+
+// Only the isolated test cdylib accepts ports, never a configurable remote host.
+#[cfg(voicetype_fixture)]
+fn fixture_url(scheme: &str, port: &str) -> anyhow::Result<String> {
+    let port: u16 = std::env::var(port)?.parse()?;
+    Ok(format!("{scheme}://127.0.0.1:{port}/"))
+}
+
 pub const VT_EVENT_PARTIAL: c_int = 0;
 pub const VT_EVENT_FINAL: c_int = 1;
 pub const VT_EVENT_ERROR: c_int = 2;

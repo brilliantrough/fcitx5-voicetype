@@ -126,19 +126,22 @@ Errors (no key, no microphone, network) are shown for a few seconds next to the 
 
 ## Development
 
-在仓库根目录运行以下检查。对应 [CI](.github/workflows/ci.yml) 的本地步骤，不安装插件，不调用云服务。首次构建可能需要下载依赖。使用新的构建目录时，CMake 默认不编译悬浮条。
+在仓库根目录运行 `scripts/check`。[CI](.github/workflows/ci.yml) 对 `desktop`、`master` 的推送和所有 PR 运行同一命令。除插件构建依赖外，还需要 Qt 6.5+、Qt 6 版 LayerShellQt、Fcitx5、D-Bus 工具、系统 Python 的 GI 和 websockets（含同步服务端）、ShellCheck 和 Pyflakes。Ubuntu 26.04 的包名见 CI。
 
 ```sh
-cargo fmt --all -- --check &&
-cargo clippy --all-targets -- -D warnings &&
-cargo test &&
-scripts/check-input &&
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release &&
-cmake --build build
+cargo fetch --locked   # 首次准备依赖或更新 Cargo.lock 后执行，可能联网
+scripts/check          # 离线；不安装，不重启桌面输入法
 ```
 
-- Rust 单测覆盖预录、重采样、协议、断连、本地纠错和润色保护。`scripts/check-input` 在私有 D-Bus 上运行真实 Fcitx5，用 `scripts/fixture.cpp` 替代 Rust 核心；检查结束键不透传、取消或敏感输入不上屏、回退只提交一次。除构建依赖外，还需 Fcitx5、Python GI 和 D-Bus 工具，包名见 CI。
-- CI 配置监听 `master` 推送和 PR，不监听 `desktop` 直接推送。改动悬浮条时，按[录音与快捷键](#录音与快捷键)启用 `-DVOICETYPE_BAR=ON` 并重新构建。在 KDE Wayland 上另验焦点、点击和对比窗口；私有总线测试不启动 Qt 界面。
+| 检查 | 能发现的问题 |
+| --- | --- |
+| `scripts/checks/check_assets.py` | 关键文件缺失或没入库、误收个人配置或录音。比如新增的 `src/*.rs` 完整暂存后通过，只做 `git add -N` 会失败；强制暂存 `ark.json` 也会失败。按路径检查，不扫描文件内容；无 Git 的源码包跳过索引检查。 |
+| ShellCheck、Pyflakes、rustfmt、Clippy、Release 构建 | 脚本、Rust 和 C++ 编译警告、插件链接错误。`build/check` 同时构建插件和悬浮条，不改变常规构建的默认选项。 |
+| `cargo test --locked` | 预录、重采样、协议和断连、本地纠错、超时、数字与否定词保护。 |
+| `scripts/check-input` | 私有 D-Bus 上的真实 Fcitx5 配合假核心，检查按键拦截、焦点、敏感输入、取消、跳过、超时、回退和提交次数。 |
+| `scripts/check-input --core` | 只加载本次 Cargo 报告且带离线标记的 Rust 库，停用采集，只连接本机模拟语音和润色服务。检查跨语言传参、请求次数、命中词对去重、原文对比、回退和上屏。 |
+
+**人工验收**：在 KDE Wayland 的空白输入框里试用，检查悬浮条和对比窗口是否抢焦点。右键查看识别原文与上屏结果，按自己的表达习惯判断术语、引用、语气和原意是否保留。模拟服务只返回预设结果，不给文本打分，也不要求 Agent 判断真实模型的语义质量。
 
 以下检查各有外部影响，按需单独运行。不要批量运行全部忽略项。`ictest.py` 使用当前桌面的插件与凭据，可能输出听写正文。它默认按右 Alt，也可指定 `Alt_L`。脚本没有 F8 映射，且 `F13` 参数实际发送 F3 的键符号（`0xFFC0`）。使用这两个快捷键时请在空白输入框手动验证。
 

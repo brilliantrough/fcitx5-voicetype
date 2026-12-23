@@ -105,6 +105,9 @@ impl Mic {
         let faults = stop.clone();
         // Keep ALSA setup and device recovery off the input method event loop.
         let worker = std::thread::spawn(move || loop {
+            if cfg!(voicetype_fixture) {
+                break;
+            }
             match start(&device, target.clone(), faults.clone()) {
                 Ok(stream) => {
                     let closing = shutdown.recv();

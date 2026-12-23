@@ -2,42 +2,37 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [desktop, master]
   pull_request:
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
+    # The bar needs Qt >= 6.5 and the Qt 6 build of LayerShellQt.
+    container: ubuntu:26.04
+    timeout-minutes: 20
     steps:
+      - name: Install build and test dependencies
+        run: |
+          apt-get update
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get install -y --no-install-recommends \
+            git ca-certificates build-essential pkg-config cmake ninja-build \
+            extra-cmake-modules cargo rustfmt rust-clippy libasound2-dev \
+            libfcitx5core-dev fcitx5 xkb-data qt6-base-dev \
+            liblayershellqtinterface-dev python3-gi python3-websockets \
+            gir1.2-glib-2.0 dbus-daemon libglib2.0-bin shellcheck pyflakes3
+          dbus-uuidgen --ensure
       - uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfcitx5core-dev extra-cmake-modules cmake ninja-build libasound2-dev fcitx5 python3-gi dbus-daemon libglib2.0-bin
-
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Run tests
-        run: cargo test
-
-      - name: Exercise Fcitx5 input gestures without a microphone
-        run: scripts/check-input
-
-      - name: Build fcitx5 addon
-        run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build
+        with:
+          cache-directories: build/check/cargo
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Run the same offline checks as local development
+        run: scripts/check

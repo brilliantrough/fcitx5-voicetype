@@ -1,9 +1,18 @@
-"""Exercise real Fcitx key filtering on a private D-Bus with a deterministic ASR fixture."""
-from importlib import import_module
+"""Exercise Fcitx on a private bus with either the gesture fixture or Rust core."""
 import os
-from pathlib import Path
 import subprocess
+import sys
 import time
+from contextlib import nullcontext
+from importlib import import_module
+from pathlib import Path
+
+if not __debug__:
+    raise SystemExit('Input tests require Python assertions; remove -O or PYTHONOPTIMIZE')
+
+module = Path.home() / 'libvtfixture.so'
+if not module.is_file() or os.environ.get('FCITX_ADDON_DIRS') != str(module.parent):
+    raise SystemExit('Use scripts/check-input to create a private test session')
 
 Gio = import_module('gi.repository.Gio')
 GLib = import_module('gi.repository.GLib')
@@ -40,10 +49,30 @@ def check(count, extra=None):
 
 
 f8, enter, esc = 0xffc5, 0xff0d, 0xff1b
-with subprocess.Popen(['fcitx5', '-D', '--disable=all',
-                       '--enable=keyboard,dbus,dbusfrontend,voicetype']) as server:
+if sys.argv[1:] == ['--core']:
+    from check_core import services
+    fixture = services()
+else:
+    fixture = nullcontext()
+
+with fixture as core, subprocess.Popen([
+    'fcitx5', '-D', '--disable=all', '--enable=keyboard,dbus,dbusfrontend,voicetype'
+]) as server:
     try:
         subprocess.run(['gdbus', 'wait', '--session', '--timeout', '4', frontend], check=True)
+        # Do not enable audio until the private host has loaded our exact module.
+        maps = Path(f'/proc/{server.pid}/maps').read_text().splitlines()
+        expected = [module]
+        if core:
+            expected.append(module.with_name('libvoice_type_core.so'))
+        for library in expected:
+            if not any(line.endswith(' ' + str(library)) for line in maps):
+                raise SystemExit(f'Refusing input: Fcitx did not load {library}')
+        config = Path(os.environ['XDG_CONFIG_HOME']) / 'fcitx5/conf/voicetype.conf'
+        config.write_text('SpeechApiKey=offline-fixture\nHotwords=Rust\nContext=fixture-context\n[Hotkey]\n0=F8\n')
+        call(frontend, '/controller', 'org.fcitx.Fcitx.Controller1', 'ReloadAddonConfig',
+             GLib.Variant('(s)', ['voicetype']))
+
         def create(display):
             return call(frontend, '/org/freedesktop/portal/inputmethod',
                         'org.fcitx.Fcitx.InputMethod1', 'CreateInputContext',
@@ -60,6 +89,9 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
         bus.signal_subscribe(frontend, ic, 'CommitString', path, None, Gio.DBusSignalFlags.NONE,
                              lambda *a: commits.append(a[5].unpack()[0]))
         call(frontend, path, ic, 'FocusIn')
+        if core:
+            core(tap, f8, enter, control, commits, reports)
+            raise SystemExit(0)
         tap(f8)
         assert control() == ('recording',)
         assert key(enter) and key(enter, flags=1 << 31) and key(enter, True)

@@ -94,7 +94,11 @@ async fn connect(cfg: &Config) -> Result<Ws> {
     let mut refused = String::new();
     for route in &routes {
         let id = uuid::Uuid::new_v4().to_string();
-        let mut req = route.url.into_client_request()?;
+        #[cfg(voicetype_fixture)]
+        let url = crate::fixture_url("ws", "VT_ASR_PORT")?;
+        #[cfg(not(voicetype_fixture))]
+        let url = route.url;
+        let mut req = url.into_client_request()?;
         let h = req.headers_mut();
         h.insert("X-Api-Key", HeaderValue::from_str(&route.api_key)?);
         h.insert(
