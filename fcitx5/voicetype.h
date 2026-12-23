@@ -20,12 +20,15 @@
 
 // C ABI of the Rust core (src/lib.rs).
 extern "C" {
+struct Mic;
+Mic *vt_mic_new(const char *device);
+void vt_mic_free(Mic *mic);
 struct VtConfig {
     const char *ark_api_key;
     const char *speech_api_key;
     const char *hotwords;
     const char *context;
-    const char *audio_device;
+    const Mic *mic;
 };
 struct VtSession;
 using VtCallback = void (*)(void *user, int kind, const char *text);
@@ -93,6 +96,9 @@ private:
         handlers_;
     std::unique_ptr<fcitx::EventSourceTime> clearTimer_;
 
+    void updateMicrophone();
+    Mic *mic_ = nullptr;
+    std::string device_;
     VtSession *session_ = nullptr;
     std::unique_ptr<Ctx> ctx_;
     uint64_t gen_ = 0;

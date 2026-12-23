@@ -42,7 +42,6 @@ pub struct Config {
     pub speech_api_key: String,
     pub hotwords: Vec<String>,
     pub context: String,
-    pub audio_device: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,34 +124,13 @@ async fn connect(cfg: &Config) -> Result<Ws> {
     bail!("VolcEngine ASR refused every route, last: {refused}")
 }
 
-/// Streams `audio` (16 kHz mono s16le) until a `finish` signal arrives,
-/// then waits for the final transcript. `stop_capture` runs on finish so
-/// the microphone closes before the last packet goes out. A closed `finish`
-/// channel cancels the session silently.
+/// A closed audio channel ends the utterance after all queued PCM is sent.
 pub async fn run(
     cfg: &Config,
-    mut audio: mpsc::UnboundedReceiver<Vec<u8>>,
-    mut finish: mpsc::Receiver<()>,
-    stop_capture: impl FnOnce(),
+    mut audio: mpsc::UnboundedReceiver<Result<Vec<u8>>>,
     mut on_event: impl FnMut(Event),
 ) -> Result<()> {
-    // Stop capture even when the WebSocket handshake is still outstanding.
-    let mut stop_capture = Some(stop_capture);
-    let connection = connect(cfg);
-    tokio::pin!(connection);
-    let mut early_finish = false;
-    let socket = loop {
-        tokio::select! {
-            biased;
-            signal = finish.recv() => {
-                if signal.is_none() { return Ok(()); }
-                if let Some(stop) = stop_capture.take() { stop(); }
-                early_finish = true;
-            }
-            result = &mut connection => break result?,
-        }
-    };
-    let (mut write, mut read) = socket.split();
+    let (mut write, mut read) = connect(cfg).await?.split();
     write
         .send(Message::Binary(full_request(&request_payload(cfg))?.into()))
         .await
@@ -161,7 +139,6 @@ pub async fn run(
     let mut seq: i32 = 2;
     let mut pcm: Vec<u8> = Vec::new();
     let mut last_text = String::new();
-    let mut audio_open = true;
     let mut metered = 0;
     let mut finished = false;
 
@@ -172,8 +149,9 @@ pub async fn run(
             IDLE_TIMEOUT
         };
         tokio::select! {
-            chunk = audio.recv(), if audio_open && !finished => match chunk {
+            chunk = audio.recv(), if !finished => match chunk {
                 Some(chunk) => {
+                    let chunk = chunk?;
                     pcm.extend_from_slice(&chunk);
                     if pcm.len() - metered >= 1600 {
                         let peak = pcm[metered..].chunks_exact(2)
@@ -190,29 +168,12 @@ pub async fn run(
                         seq += 1;
                     }
                 }
-                None => audio_open = false,
+                None => {
+                    write.send(Message::Binary(audio_request(seq, &pcm, true)?.into()))
+                        .await.context("failed to send final audio packet")?;
+                    finished = true;
+                }
             },
-            sig = async {
-                if early_finish { Some(()) } else { finish.recv().await }
-            } => {
-                early_finish = false;
-                if sig.is_none() {
-                    return Ok(()); // cancelled
-                }
-                if finished {
-                    continue;
-                }
-                if let Some(stop) = stop_capture.take() {
-                    stop();
-                }
-                while let Ok(chunk) = audio.try_recv() {
-                    pcm.extend_from_slice(&chunk);
-                }
-                let tail = std::mem::take(&mut pcm);
-                write.send(Message::Binary(audio_request(seq, &tail, true)?.into()))
-                    .await.context("failed to send final audio packet")?;
-                finished = true;
-            }
             msg = tokio::time::timeout(read_timeout, read.next()) => {
                 let Ok(msg) = msg else { bail!("timed out waiting for ASR response") };
                 match msg {
@@ -486,32 +447,25 @@ mod tests {
             ..Default::default()
         };
         let (audio_tx, audio_rx) = mpsc::unbounded_channel();
-        let (finish_tx, finish_rx) = mpsc::channel(1);
         // 1.5 s of a 440 Hz tone at 48 kHz.
         let tone: Vec<f32> = (0..72_000)
             .map(|i| (i as f32 / 48_000.0 * 2.0 * std::f32::consts::PI * 440.0).sin() * 0.3)
             .collect();
         audio_tx
-            .send(crate::audio::to_pcm16k(&tone, 48_000))
+            .send(Ok(crate::audio::to_pcm16k(&tone, 48_000)))
             .unwrap();
-        finish_tx.try_send(()).unwrap();
+        drop(audio_tx);
         let mut events = 0;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        rt.block_on(run(
-            &cfg,
-            audio_rx,
-            finish_rx,
-            || {},
-            |ev| {
-                events += 1;
-                if let Event::Final(t) = ev {
-                    eprintln!("final={t:?}");
-                }
-            },
-        ))
+        rt.block_on(run(&cfg, audio_rx, |ev| {
+            events += 1;
+            if let Event::Final(t) = ev {
+                eprintln!("final={t:?}");
+            }
+        }))
         .unwrap();
         assert!(events >= 1, "expected at least the final event");
     }

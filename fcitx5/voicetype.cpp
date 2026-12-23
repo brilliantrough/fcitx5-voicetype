@@ -47,12 +47,14 @@ VoiceType::VoiceType(Instance *instance) : instance_(instance) {
 
 VoiceType::~VoiceType() {
     stop();
+    vt_mic_free(mic_);
     releaseSlot();
     dispatcher_.detach();
 }
 
 void VoiceType::reloadConfig() {
     readAsIni(config_, CONF_PATH);
+    updateMicrophone();
     FCITX_INFO() << "voicetype: hotkeys " << Key::keyListToString(*config_.hotkey)
                  << ", key configured: " << std::boolalpha
                  << !(config_.arkApiKey->empty() && config_.speechApiKey->empty());
@@ -61,6 +63,16 @@ void VoiceType::reloadConfig() {
 void VoiceType::setConfig(const RawConfig &raw) {
     config_.load(raw, true);
     safeSaveAsIni(config_, CONF_PATH);
+    updateMicrophone();
+}
+
+void VoiceType::updateMicrophone() {
+    const bool enabled = !config_.arkApiKey->empty() || !config_.speechApiKey->empty();
+    if (enabled && mic_ && device_ == *config_.audioDevice) return;
+    stop();
+    vt_mic_free(mic_);
+    device_ = *config_.audioDevice;
+    mic_ = enabled ? vt_mic_new(device_.c_str()) : nullptr;
 }
 
 std::string VoiceType::state() const {
@@ -131,7 +143,7 @@ void VoiceType::keyEvent(KeyEvent &event) {
 }
 
 bool VoiceType::start(InputContext *ic, bool pressed) {
-    if (!ic || !ic->hasFocus() ||
+    if (!mic_ || !ic || !ic->hasFocus() ||
         ic->capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
         return false;
     }
@@ -146,7 +158,7 @@ bool VoiceType::start(InputContext *ic, bool pressed) {
 
     VtConfig cfg{config_.arkApiKey->c_str(), config_.speechApiKey->c_str(),
                  config_.hotwords->c_str(), config_.context->c_str(),
-                 config_.audioDevice->c_str()};
+                 mic_};
     session_ = vt_session_start(&cfg, &VoiceType::onCoreEvent, ctx_.get());
     showStatus("🎙", false);
     changed(state());
