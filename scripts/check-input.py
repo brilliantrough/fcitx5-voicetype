@@ -108,7 +108,7 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
         tap(enter)
         check(7)
         assert reports[-1][:3] == ('原文', '测试完成', 'edited'), reports
-        action.write_text('wait')
+        action.write_text('correct-wait')
         for k in (esc, f8):
             tap(f8)
             tap(enter)
@@ -119,12 +119,13 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
         tap(f8)
         tap(enter)
         assert control() == ('polishing',)
-        deadline = time.monotonic() + 6
+        deadline = time.monotonic() + 7
         while control() == ('polishing',) and time.monotonic() < deadline:
             time.sleep(0.025)
         check(7, ['原文', '原文'])
-        assert reports[-2][2] == 'skipped'
-        assert reports[-1][2] == 'timeout' and 4900 <= reports[-1][3] < 6000
+        assert reports[-2][:3] == ('识别错词', '原文', 'corrected:skipped')
+        assert reports[-1][:3] == ('识别错词', '原文', 'corrected:timeout')
+        assert 5900 <= reports[-1][3] < 7000, reports[-1]
         action.write_text('fail')
         tap(f8)
         tap(enter)
@@ -136,6 +137,17 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
             tap(enter)
             check(7, ['原文'] * count)
             assert reports[-1][:3] == ('原文', '原文', reason)
+        for count, (case, reason) in enumerate([('raw', 'raw'), ('fail', 'api'), ('same', 'unchanged')], 6):
+            action.write_text('correct-' + case)
+            tap(f8)
+            tap(enter)
+            check(7, ['原文'] * count)
+            assert reports[-1][:3] == ('识别错词', '原文', 'corrected:' + reason)
+        action.write_text('correct-keep')
+        tap(f8)
+        tap(enter)
+        check(7, ['原文'] * 8 + ['识别错词'])
+        assert reports[-1][:3] == ('识别错词', '识别错词', 'unchanged')
         assert len(reports) == len(commits)
         print('PASS: tap, hold, repeat, Enter, ordinary key, Esc, panel, focus loss, polish, skip, fallback')
     finally:

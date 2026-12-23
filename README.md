@@ -11,18 +11,27 @@
 以下功能尚未实现，按计划优先级排列。每项的验收条件和进展见对应 Issue。
 
 1. [一键安装、升级与跨机器迁移](https://github.com/brilliantrough/fcitx5-voicetype/issues/1)：保留已有配置，支持回滚和卸载。
-2. [个人纠错词库](https://github.com/brilliantrough/fcitx5-voicetype/issues/2)：记住用户确认的术语和同音词修正，避免误改刻意引用的原话。
-3. [长语音停顿预润色](https://github.com/brilliantrough/fcitx5-voicetype/issues/3)：利用自然停顿减少录音结束后的等待，同时评估额外调用费用。
+2. [长语音停顿预润色](https://github.com/brilliantrough/fcitx5-voicetype/issues/3)：利用自然停顿减少录音结束后的等待，同时评估额外调用费用。
+
+### 个人错词本
+
+待机时右键单击悬浮条，在「语音识别原文」里拖选错词，点击「错词本」，填写正确写法并保存。也可以不选词，直接打开错词本添加、双击修改或删除词条。取消勾选「启用本地纠错」并保存即可停用。每种错法填一行，下次听写生效，无需重启。
+
+错词本只匹配语音识别终稿，不改录音中的临时文字。英文错词忽略 ASCII 大小写，不匹配更长英文单词中的片段。同一位置优先匹配长词，纠正后的词不再重复替换。引号内的原话、明显在讨论错字的分句、常见命令和路径会尽量保留。规则不能理解所有语境，容易歧义的词建议连同前后文一起添加。
+
+词对和开关保存在 `~/.config/VoiceType/corrections.json`，不记录听写历史，也不把词表加到语音识别服务的热词里。关闭 AI 润色时，直接使用本地纠错结果。
+
+开启 AI 润色时，文本模型收到的是**识别原文、原有热词和本次命中的错词对**。同一条规则只发送一次，未命中的词条不发送。模型按语境决定是否纠正，例如可以把“打开蓝图”中的“蓝图”改成软件名，也可以在“城市规划蓝图”中保留原词。通过检查的模型结果直接上屏，不再强制替换。
 
 ### 豆包文本润色（可选）
 
 在 `~/.config/VoiceType/ark.json` 中配置火山方舟北京区的 `model` 和 `api_key` 两个 JSON 字符串字段，权限设为 0600。与豆包语音 Key 分开，文字调用另计费。使用支持关闭深度思考的 Chat Completions 模型。
 
-待机时点击麦克风右侧的星星。绿色开启，灰色关闭，选择保存在同目录的 `polish.enabled` 标记文件中。开启时只在转写完成后发送本次文字与热词，不发送音频、历史、剪贴板或窗口内容给文本模型。豆包语音本身仍在线识别。
+待机时点击麦克风右侧的星星。绿色开启，灰色关闭，选择保存在同目录的 `polish.enabled` 标记文件中。开启时只对非空识别终稿请求一次润色，不发送音频、历史、剪贴板或窗口内容给文本模型。豆包语音本身仍在线识别。
 
-“正在润色”时按 F8 或点击麦克风立即使用原文；Esc 或 × 取消整次输入。超时（5 秒）、接口异常、空结果或部分高风险改写会回退原文。只提交一次，不自动发送。模型可能改错指令，请核对后再按 Enter。停顿预润色和个人词库学习未启用。
+“正在润色”时按 F8 或点击麦克风跳过润色；Esc 或 × 取消整次输入。润色时限从 5 秒起算，终稿每个字符增加 20 毫秒，最多 30 秒。例如，250 字可等 10 秒，500 字可等 15 秒。跳过、超时、接口异常、空结果或部分高风险改写时，使用润色前的文字，保留本地纠错。只提交一次，不自动发送。模型可能改错指令，请核对后再按 Enter。停顿预润色尚未启用。
 
-润色结束后，悬浮条显示处理结果。时间从收到语音终稿开始计算，不含录音和转写。“原文无需修改”表示模型返回的正文与原文相同，不代表没有错字。“未通过检查”表示输出不完整、含控制字符或触发了数字、否定词保护。
+润色结束后，悬浮条显示处理结果。时间从收到语音终稿开始计算，不含录音和转写。“原文无需修改”表示模型返回的正文与原文相同，不代表没有错字。“未通过检查”表示输出不完整、含控制字符，或触发了数字、否定词保护。
 
 待机时右键单击悬浮条，或左键单击短暂显示的结果文字，对比最近一次识别原文和实际上屏文字。再次右键或点“关闭”收起；点“清除”删除。只有成功提交的听写会替换记录；取消不覆盖。两份文字只在悬浮条内存中保留一条，重启悬浮条即清空，不写入历史文件。
 
@@ -117,16 +126,28 @@ Errors (no key, no microphone, network) are shown for a few seconds next to the 
 
 ## Development
 
+在仓库根目录运行以下检查。对应 [CI](.github/workflows/ci.yml) 的本地步骤，不安装插件，不调用云服务。首次构建可能需要下载依赖。使用新的构建目录时，CMake 默认不编译悬浮条。
+
 ```sh
-cargo test                                # protocol + resampling unit tests
-cargo clippy --all-targets -- -D warnings
-cargo test -- --ignored --exact volc::tests::live_session_round_trip  # 仅语音，需预设 VT_ARK_API_KEY 或 VT_SPEECH_API_KEY
-cargo test -- --ignored --exact polish::tests::billable_ark_sample  # 仅文本，使用 ark.json，另计费
-cmake --build build                       # rebuilds the Rust core when src/ changes
-python3 scripts/ictest.py 4               # end-to-end through fcitx5's DBus frontend (speak!)
+cargo fmt --all -- --check &&
+cargo clippy --all-targets -- -D warnings &&
+cargo test &&
+scripts/check-input &&
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release &&
+cmake --build build
 ```
 
-Layout: `src/` Rust core (`lib.rs` C ABI, `audio.rs` capture, `volc.rs` protocol), `fcitx5/` the addon, `CMakeLists.txt` builds both.
+- Rust 单测覆盖预录、重采样、协议、断连、本地纠错和润色保护。`scripts/check-input` 在私有 D-Bus 上运行真实 Fcitx5，用 `scripts/fixture.cpp` 替代 Rust 核心；检查结束键不透传、取消或敏感输入不上屏、回退只提交一次。除构建依赖外，还需 Fcitx5、Python GI 和 D-Bus 工具，包名见 CI。
+- CI 配置监听 `master` 推送和 PR，不监听 `desktop` 直接推送。改动悬浮条时，按[录音与快捷键](#录音与快捷键)启用 `-DVOICETYPE_BAR=ON` 并重新构建。在 KDE Wayland 上另验焦点、点击和对比窗口；私有总线测试不启动 Qt 界面。
+
+以下检查各有外部影响，按需单独运行。不要批量运行全部忽略项。`ictest.py` 使用当前桌面的插件与凭据，可能输出听写正文。它默认按右 Alt，也可指定 `Alt_L`。脚本没有 F8 映射，且 `F13` 参数实际发送 F3 的键符号（`0xFFC0`）。使用这两个快捷键时请在空白输入框手动验证。
+
+```sh
+cargo test -- --ignored --exact audio::tests::warm_microphone         # 本地真实麦克风，不上传
+cargo test -- --ignored --exact volc::tests::live_session_round_trip  # 合成音频，使用 VT_ARK_API_KEY 或 VT_SPEECH_API_KEY，可能计费
+cargo test -- --ignored --exact polish::tests::billable_ark_sample    # 固定文本，使用 ark.json，另计费
+python3 scripts/ictest.py 4                                          # 真实桌面听写，需说话，可能计费
+```
 
 ## Troubleshooting
 

@@ -6,6 +6,7 @@
 //! `vt_session_free` returns no callback is ever invoked again.
 
 mod audio;
+mod corrections;
 mod polish;
 mod volc;
 
@@ -19,6 +20,7 @@ pub const VT_EVENT_FINAL: c_int = 1;
 pub const VT_EVENT_ERROR: c_int = 2;
 const VT_EVENT_POLISHING: c_int = 3;
 const VT_EVENT_FALLBACK: c_int = 4;
+const VT_EVENT_ORIGINAL: c_int = 5;
 const VT_LEVEL_BASE: c_int = 100;
 
 /// All strings are NUL-terminated UTF-8; NULL means empty.
@@ -120,21 +122,13 @@ pub unsafe extern "C" fn vt_session_start(
                         biased;
                         _ = cancelled => Ok(()),
                         result = async {
-                            let enabled = polish::dir().is_some_and(|d| d.join("polish.enabled").is_file());
+                            let dir = polish::dir();
+                            let enabled = dir.as_ref().is_some_and(|d| d.join("polish.enabled").is_file());
                             let raw = volc::run(&cfg, audio_rx, |ev| match ev {
                                 volc::Event::Level(peak) => emit(VT_LEVEL_BASE + peak, ""),
                                 volc::Event::Partial(t) => emit(VT_EVENT_PARTIAL, &t),
                             }).await?;
-                            let raw = raw.unwrap_or_default();
-                            if enabled && !raw.trim().is_empty() {
-                                emit(VT_EVENT_POLISHING, &raw);
-                                match polish::edit(&raw, &cfg.hotwords).await {
-                                    Ok(text) => emit(VT_EVENT_FINAL, &text),
-                                    Err(error) => emit(VT_EVENT_FALLBACK, polish::reason(&error)),
-                                }
-                            } else {
-                                emit(VT_EVENT_FINAL, &raw);
-                            }
+                            deliver(raw.as_deref().unwrap_or_default(), dir.as_deref(), enabled, &cfg.hotwords, emit).await;
                             Ok(())
                         } => result,
                     }
@@ -162,6 +156,37 @@ pub unsafe extern "C" fn vt_session_start(
     }))
 }
 
+async fn deliver(
+    raw: &str,
+    dir: Option<&std::path::Path>,
+    polish_enabled: bool,
+    hotwords: &[String],
+    mut emit: impl FnMut(c_int, &str),
+) {
+    if raw.trim().is_empty() {
+        emit(VT_EVENT_FINAL, raw);
+        return;
+    }
+    let correction = dir.and_then(|d| corrections::load(d, raw));
+    let fallback = match &correction {
+        Some(c) => {
+            emit(VT_EVENT_ORIGINAL, raw);
+            c.text.as_str()
+        }
+        None => raw,
+    };
+    if !polish_enabled {
+        emit(VT_EVENT_FINAL, fallback);
+        return;
+    }
+    emit(VT_EVENT_POLISHING, fallback);
+    let hints = correction.map(|c| c.hints).unwrap_or_default();
+    match polish::edit(raw, hotwords, &hints).await {
+        Ok(edited) => emit(VT_EVENT_FINAL, &edited),
+        Err(error) => emit(VT_EVENT_FALLBACK, polish::reason(&error)),
+    }
+}
+
 /// Stops recording and requests the final transcript (delivered via callback).
 ///
 /// # Safety
@@ -187,4 +212,31 @@ pub unsafe extern "C" fn vt_session_free(s: *mut VtSession) {
     s.callback.lock().unwrap().take();
     let _ = s.cancel.send(());
     s.buffer.lock().unwrap().end();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn local_corrections_keep_original_and_reload_without_polish() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("corrections.json");
+        for (enabled, expected) in [(true, "使用Blue"), (false, "使用蓝图")] {
+            let book = serde_json::json!({"enabled": enabled, "words": {"蓝图": "Blue"}});
+            fs::write(&file, book.to_string()).unwrap();
+            let mut events = Vec::new();
+            deliver("使用蓝图", Some(&dir), false, &[], |kind, text| {
+                events.push((kind, text.to_owned()));
+            })
+            .await;
+            if enabled {
+                assert_eq!(events.remove(0), (VT_EVENT_ORIGINAL, "使用蓝图".into()));
+            }
+            assert_eq!(events, [(VT_EVENT_FINAL, expected.to_owned())]);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
