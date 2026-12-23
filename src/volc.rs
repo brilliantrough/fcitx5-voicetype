@@ -79,7 +79,6 @@ pub enum Event {
     Level(i32),
     /// Cumulative text recognized so far.
     Partial(String),
-    Final(String),
 }
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -127,10 +126,19 @@ async fn connect(cfg: &Config) -> Result<Ws> {
 /// A closed audio channel ends the utterance after all queued PCM is sent.
 pub async fn run(
     cfg: &Config,
+    audio: mpsc::UnboundedReceiver<Result<Vec<u8>>>,
+    on_event: impl FnMut(Event),
+) -> Result<Option<String>> {
+    stream(connect(cfg).await?, cfg, audio, on_event).await
+}
+
+async fn stream(
+    socket: Ws,
+    cfg: &Config,
     mut audio: mpsc::UnboundedReceiver<Result<Vec<u8>>>,
     mut on_event: impl FnMut(Event),
-) -> Result<()> {
-    let (mut write, mut read) = connect(cfg).await?.split();
+) -> Result<Option<String>> {
+    let (mut write, mut read) = socket.split();
     write
         .send(Message::Binary(full_request(&request_payload(cfg))?.into()))
         .await
@@ -138,7 +146,6 @@ pub async fn run(
 
     let mut seq: i32 = 2;
     let mut pcm: Vec<u8> = Vec::new();
-    let mut last_text = String::new();
     let mut metered = 0;
     let mut finished = false;
 
@@ -176,26 +183,25 @@ pub async fn run(
             },
             msg = tokio::time::timeout(read_timeout, read.next()) => {
                 let Ok(msg) = msg else { bail!("timed out waiting for ASR response") };
+                use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
                 match msg {
                     Some(Ok(Message::Binary(data))) => {
                         let (is_last, text) = parse_frame(&data)?;
-                        if !text.is_empty() {
-                            last_text = text.clone();
-                        }
                         if is_last {
-                            on_event(Event::Final(last_text));
-                            return Ok(());
+                            return Ok(Some(text));
                         }
                         if !text.is_empty() {
                             on_event(Event::Partial(text));
                         }
                     }
                     Some(Ok(Message::Close(_))) | None if finished => {
-                        on_event(Event::Final(last_text));
-                        return Ok(());
+                        // The frontend still has its preedit; do not send a partial to Ark.
+                        return Ok(None);
                     }
                     Some(Ok(Message::Close(_))) | None => bail!("ASR socket closed early"),
                     Some(Ok(_)) => {}
+                    Some(Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) if finished => return Ok(None),
+                    Some(Err(WsError::Io(e))) if finished && matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof) => return Ok(None),
                     Some(Err(e)) => bail!("ASR socket error: {e}"),
                 }
             }
@@ -429,6 +435,43 @@ mod tests {
         assert!(parse_frame(&[0x11, 0x90]).is_err());
     }
 
+    #[tokio::test]
+    async fn close_after_partial_is_not_a_polishable_final() {
+        check_disconnect(true).await;
+        check_disconnect(false).await;
+    }
+
+    async fn check_disconnect(graceful: bool) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (peer, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(peer).await.unwrap();
+            for _ in 0..2 {
+                ws.next().await.unwrap().unwrap();
+            }
+            let frame = server_frame(&json!({"result":{"text":"草稿"}}), false);
+            ws.send(Message::Binary(frame.into())).await.unwrap();
+            if graceful {
+                ws.close(None).await.unwrap();
+            }
+        });
+        let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(tx);
+        let mut draft = String::new();
+        let result = stream(ws, &Config::default(), rx, |ev| {
+            if let Event::Partial(s) = ev {
+                draft = s;
+            }
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(draft, "草稿");
+        assert_eq!(result, None);
+    }
+
     #[test]
     fn last_audio_packet_has_negative_sequence() {
         let f = audio_request(5, &[0, 0], true).unwrap();
@@ -436,8 +479,8 @@ mod tests {
         assert_eq!(i32::from_be_bytes(f[4..8].try_into().unwrap()), -5);
     }
 
-    /// Real round trip through the gateway (no microphone). Run with
-    /// `VT_ARK_API_KEY=... cargo test -- --ignored live`.
+    /// Real round trip through the gateway (no microphone).
+    /// Run only the speech gateway test with --ignored --exact volc::tests::live_session_round_trip.
     #[test]
     #[ignore]
     fn live_session_round_trip() {
@@ -455,18 +498,11 @@ mod tests {
             .send(Ok(crate::audio::to_pcm16k(&tone, 48_000)))
             .unwrap();
         drop(audio_tx);
-        let mut events = 0;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        rt.block_on(run(&cfg, audio_rx, |ev| {
-            events += 1;
-            if let Event::Final(t) = ev {
-                eprintln!("final={t:?}");
-            }
-        }))
-        .unwrap();
-        assert!(events >= 1, "expected at least the final event");
+        let text = rt.block_on(run(&cfg, audio_rx, |_| {})).unwrap();
+        eprintln!("final={text:?}");
     }
 }

@@ -39,6 +39,8 @@ void vt_session_free(VtSession *s);
 constexpr int VT_EVENT_PARTIAL = 0;
 constexpr int VT_EVENT_FINAL = 1;
 constexpr int VT_EVENT_ERROR = 2;
+constexpr int VT_EVENT_POLISHING = 3;
+constexpr int VT_EVENT_FALLBACK = 4;
 constexpr int VT_LEVEL_BASE = 100; // + peak level, 0..100
 
 FCITX_CONFIGURATION(
@@ -83,6 +85,7 @@ private:
     bool start(fcitx::InputContext *ic, bool pressed);
     void finish();
     void stop();
+    void commit(std::string text);
     void handleEvent(uint64_t gen, int kind, const std::string &text);
     void showPreedit(const std::string &text);
     void showStatus(const std::string &text, bool autoClear);
@@ -102,7 +105,7 @@ private:
     VtSession *session_ = nullptr;
     std::unique_ptr<Ctx> ctx_;
     uint64_t gen_ = 0;
-    enum class Mode { Idle, Pressed, Continuous, Finishing };
+    enum class Mode { Idle, Pressed, Continuous, Finishing, Polishing };
     Mode mode_ = Mode::Idle;
     uint64_t started_ = 0;
     int trigger_ = 0;
@@ -115,6 +118,7 @@ private:
     FCITX_OBJECT_VTABLE_METHOD(toggle, "Toggle", "", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancel, "Cancel", "", "");
     FCITX_OBJECT_VTABLE_SIGNAL(changed, "Changed", "s");
+    FCITX_OBJECT_VTABLE_SIGNAL(fallback, "Fallback", "");
     FCITX_OBJECT_VTABLE_SIGNAL(level, "Level", "i");
     fcitx::TrackableObjectReference<fcitx::InputContext> ic_;
     std::string partial_;

@@ -77,12 +77,14 @@ void VoiceType::updateMicrophone() {
 
 std::string VoiceType::state() const {
     if (mode_ == Mode::Idle) return "idle";
+    if (mode_ == Mode::Polishing) return "polishing";
     return mode_ == Mode::Finishing ? "finishing" : "recording";
 }
 
 bool VoiceType::toggle() {
     if (!session_) return start(instance_->lastFocusedInputContext(), false);
-    if (mode_ != Mode::Finishing) finish();
+    if (mode_ == Mode::Polishing) commit(std::move(partial_));
+    else if (mode_ != Mode::Finishing) finish();
     return true;
 }
 
@@ -129,12 +131,14 @@ void VoiceType::keyEvent(KeyEvent &event) {
         if (!session_) {
             if (!start(event.inputContext(), true)) return;
             trigger_ = id;
+        } else if (mode_ == Mode::Polishing) {
+            commit(std::move(partial_));
         } else if (mode_ == Mode::Continuous) {
             finish();
         }
     } else if (mode_ == Mode::Continuous && !key.isModifier()) {
         finish();
-    } else if (mode_ != Mode::Finishing ||
+    } else if ((mode_ != Mode::Finishing && mode_ != Mode::Polishing) ||
                (sym != FcitxKey_Return && sym != FcitxKey_KP_Enter)) {
         return;
     }
@@ -170,6 +174,15 @@ void VoiceType::finish() {
     changed(state());
     vt_session_finish(session_);
     showStatus("🎙 …", false);
+}
+
+void VoiceType::commit(std::string text) {
+    auto *ic = ic_.get();
+    stop();
+    if (ic && ic->hasFocus() && !text.empty() &&
+        !ic->capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
+        ic->commitString(text);
+    }
 }
 
 // Releases the core session; safe to call when idle.
@@ -209,17 +222,30 @@ void VoiceType::handleEvent(uint64_t gen, int kind, const std::string &text) {
         partial_ = text;
         showPreedit(text);
         break;
-    case VT_EVENT_FINAL: {
-        const std::string result = text.empty() ? std::move(partial_) : text;
-        auto *ic = ic_.get();
-        stop();
-        if (ic && ic->hasFocus() && !result.empty() &&
-            !ic->capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
-            ic->commitString(result);
-        }
+    case VT_EVENT_POLISHING:
+        partial_ = text;
+        mode_ = Mode::Polishing;
+        showPreedit(text);
+        showStatus("正在润色…", false);
+        // Bound the entire stage independently of file access and the HTTP worker.
+        clearTimer_ = instance_->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + 5000000, 0,
+            [this, gen](EventSourceTime *, uint64_t) {
+                handleEvent(gen, VT_EVENT_FALLBACK, {});
+                return false;
+            });
+        changed(state());
         break;
-    }
-    default:
+    case VT_EVENT_FINAL:
+        commit(text.empty() ? std::move(partial_) : text);
+        break;
+    case VT_EVENT_FALLBACK:
+    case VT_EVENT_ERROR:
+        if (mode_ == Mode::Polishing) {
+            commit(std::move(partial_));
+            fallback();
+            break;
+        }
         FCITX_ERROR() << "voicetype: " << text;
         stop();
         showStatus("⚠ " + text, true);

@@ -2,6 +2,16 @@
 
 ## KDE Wayland 桌面分支
 
+### 豆包文本润色（可选）
+
+在 `~/.config/VoiceType/ark.json` 中配置火山方舟北京区的 `model` 和 `api_key` 两个 JSON 字符串字段，权限设为 0600。与豆包语音 Key 分开，文字调用另计费。使用支持关闭深度思考的 Chat Completions 模型。
+
+待机时点击麦克风右侧的星星。绿色开启，灰色关闭，选择保存在同目录的 `polish.enabled` 标记文件中。开启时只在转写完成后发送本次文字与热词，不发送音频、历史、剪贴板或窗口内容给文本模型。豆包语音本身仍在线识别。
+
+“正在润色”时按 F8 或点击麦克风立即使用原文；Esc 或 × 取消整次输入。超时（5 秒）、接口异常、空结果或部分高风险改写会回退原文。只提交一次，不自动发送。模型可能改错指令，请核对后再按 Enter。停顿预润色和个人词库学习未启用。
+
+### 录音与快捷键
+
 保留上游识别服务和配置。触发键由 `[Hotkey]` 决定（本机设为 `0=F8`，未配置时仍是右 Alt）。
 
 - 配置密钥后，插件加载时即打开麦克风。待机只在内存中循环保留最近 500 ms，KDE 会持续显示麦克风使用中。触发后才连接豆包，先发送预录再发送实时音频；结束或取消后恢复本地缓冲。关闭悬浮条不会停用麦克风，要停采请禁用 Voice Type 插件并重启 Fcitx5。
@@ -94,7 +104,8 @@ Errors (no key, no microphone, network) are shown for a few seconds next to the 
 ```sh
 cargo test                                # protocol + resampling unit tests
 cargo clippy --all-targets -- -D warnings
-VT_ARK_API_KEY=ark-... cargo test -- --ignored live   # real gateway round trip, no microphone
+cargo test -- --ignored --exact volc::tests::live_session_round_trip  # 仅语音，需预设 VT_ARK_API_KEY 或 VT_SPEECH_API_KEY
+cargo test -- --ignored --exact polish::tests::billable_ark_sample  # 仅文本，使用 ark.json，另计费
 cmake --build build                       # rebuilds the Rust core when src/ changes
 python3 scripts/ictest.py 4               # end-to-end through fcitx5's DBus frontend (speak!)
 ```

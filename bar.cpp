@@ -5,6 +5,8 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusServiceWatcher>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QStandardPaths>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
@@ -25,6 +27,8 @@ class Bar : public QWidget {
     QDBusConnection bus = QDBusConnection::sessionBus();
     QDBusServiceWatcher watcher{service, bus, QDBusServiceWatcher::WatchForOwnerChange};
     QSettings settings;
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/VoiceType/";
+    QFile enabled{config + "polish.enabled"};
     Layer *layer;
     QPoint position, press;
     bool dragging = false;
@@ -69,11 +73,17 @@ private slots:
             clock.stop();
         }
         const bool compact = mode == "idle" || mode == "offline";
-        setFixedSize(compact ? 66 : 210, 44);
+        setFixedSize(compact ? 99 : 210, 44);
         layer->setDesiredSize(size());
         place(settings.value("position", position).toPoint());
-        setAccessibleName(mode == "recording" ? "停止语音输入" : "开始语音输入");
+        setAccessibleName(mode == "recording" ? "停止语音输入" : mode == "polishing" ? "跳过润色，使用原文" : "语音输入与 AI 润色");
     }
+
+    void message(const QString &text) {
+        state(text);
+        hint.start(1500);
+    }
+    void fallback() { message("已用原文"); }
 
     void level(int value) {
         if (mode != "recording") return;
@@ -102,6 +112,7 @@ public:
         connect(&watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
                 [this]{ request("State"); });
         bus.connect(service, path, service, "Changed", this, SLOT(state(QString)));
+        bus.connect(service, path, service, "Fallback", this, SLOT(fallback()));
         bus.connect(service, path, service, "Level", this, SLOT(level(int)));
         state("offline");
         request("State");
@@ -124,9 +135,20 @@ public:
             settings.setValue("position", position);
         } else if (mode == "offline") {
             request("State");
-        } else if ((mode == "recording" || mode == "finishing") && press.x() >= width() - 38) {
+        } else if (mode == "idle" && press.x() >= 62) {
+            if (enabled.exists()) {
+                if (!enabled.remove()) message("切换失败");
+            } else if (!QFile::exists(config + "ark.json")) {
+                message("请先配置方舟");
+            } else if (enabled.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+                enabled.close();
+            } else {
+                message("切换失败");
+            }
+            update();
+        } else if ((mode == "recording" || mode == "finishing" || mode == "polishing") && press.x() >= width() - 38) {
             request("Cancel");
-        } else if (mode != "finishing" && mode != "focus") {
+        } else if (mode == "idle" || mode == "recording" || mode == "polishing") {
             request("Toggle");
         }
     }
@@ -153,7 +175,17 @@ public:
             p.drawArc(36,14,12,13,180*16,180*16);
             p.drawLine(42,27,42,30);
         }
-        if (mode == "idle" || mode == "offline") return;
+        if (mode == "idle" || mode == "offline") {
+            p.setPen(Qt::NoPen);
+            p.setBrush(enabled.exists() ? QColor("#82ebcf") : QColor("#939bac"));
+            auto star = [&](int x, int y, int r) {
+                p.drawPolygon(QPolygon({{x,y-r},{x+r/3,y-r/3},{x+r,y},{x+r/3,y+r/3},
+                                        {x,y+r},{x-r/3,y+r/3},{x-r,y},{x-r/3,y-r/3}}));
+            };
+            star(76,24,10);
+            star(85,15,4);
+            return;
+        }
         p.setFont(QFont("Sans Serif", 10, QFont::Medium));
         p.setPen(Qt::white);
         if (live) {
@@ -164,7 +196,9 @@ public:
             int x = 122;
             for (int h : peaks) { p.drawLine(x,21-h,x,23+h); x += 4; }
         } else {
-            p.drawText(60,0,115,44,Qt::AlignCenter,mode == "focus" ? "请先点输入框" : "正在转写…");
+            const QString label = mode == "focus" ? "请先点输入框" : mode == "polishing" ? "正在润色…" : mode == "finishing" ? "正在转写…" : mode;
+            p.drawText(60,0,115,44,Qt::AlignCenter,label);
+            if (mode != "finishing" && mode != "polishing") return;
         }
         p.setPen(QPen(Qt::white,1.8,Qt::SolidLine,Qt::RoundCap));
         p.drawLine(186,17,196,27);

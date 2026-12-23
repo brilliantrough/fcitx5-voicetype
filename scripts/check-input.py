@@ -1,5 +1,7 @@
 """Exercise real Fcitx key filtering on a private D-Bus with a deterministic ASR fixture."""
 from importlib import import_module
+import os
+from pathlib import Path
 import subprocess
 import time
 
@@ -30,11 +32,11 @@ def tap(sym):
     assert key(sym) and key(sym, True), hex(sym)
 
 
-def check(count):
+def check(count, extra=None):
     assert control() == ('idle',)
     while GLib.MainContext.default().iteration(False):
         pass
-    assert commits == ['测试完成'] * count, commits
+    assert commits == ['测试完成'] * count + (extra or []), commits
 
 
 f8, enter, esc = 0xffc5, 0xff0d, 0xff1b
@@ -94,7 +96,30 @@ with subprocess.Popen(['fcitx5', '-D', '--disable=all',
         call(frontend, path, ic, 'FocusOut')
         check(6)
         assert control('Toggle') == (False,)
-        print('PASS: tap, hold, repeat, Enter, ordinary key, Esc, panel, focus loss')
+        call(frontend, path, ic, 'FocusIn')
+        action = Path(os.environ['XDG_CONFIG_HOME']) / 'action'
+        action.write_text('success')
+        tap(f8)
+        tap(enter)
+        check(7)
+        action.write_text('wait')
+        for k in (esc, f8):
+            tap(f8)
+            tap(enter)
+            assert control() == ('polishing',)
+            tap(enter)
+            tap(k)
+            check(7, [] if k == esc else ['原文'])
+        tap(f8)
+        tap(enter)
+        assert control() == ('polishing',)
+        time.sleep(5.2)
+        check(7, ['原文', '原文'])
+        action.write_text('fail')
+        tap(f8)
+        tap(enter)
+        check(7, ['原文'] * 3)
+        print('PASS: tap, hold, repeat, Enter, ordinary key, Esc, panel, focus loss, polish, skip, fallback')
     finally:
         if server.poll() is None:
             try:

@@ -6,6 +6,7 @@
 //! `vt_session_free` returns no callback is ever invoked again.
 
 mod audio;
+mod polish;
 mod volc;
 
 use audio::Mic;
@@ -16,6 +17,8 @@ use tokio::sync::oneshot;
 pub const VT_EVENT_PARTIAL: c_int = 0;
 pub const VT_EVENT_FINAL: c_int = 1;
 pub const VT_EVENT_ERROR: c_int = 2;
+const VT_EVENT_POLISHING: c_int = 3;
+const VT_EVENT_FALLBACK: c_int = 4;
 const VT_LEVEL_BASE: c_int = 100;
 
 /// All strings are NUL-terminated UTF-8; NULL means empty.
@@ -116,11 +119,24 @@ pub unsafe extern "C" fn vt_session_start(
                     tokio::select! {
                         biased;
                         _ = cancelled => Ok(()),
-                        result = volc::run(&cfg, audio_rx, |ev| match ev {
-                            volc::Event::Level(peak) => emit(VT_LEVEL_BASE + peak, ""),
-                            volc::Event::Partial(t) => emit(VT_EVENT_PARTIAL, &t),
-                            volc::Event::Final(t) => emit(VT_EVENT_FINAL, &t),
-                        }) => result,
+                        result = async {
+                            let enabled = polish::dir().is_some_and(|d| d.join("polish.enabled").is_file());
+                            let raw = volc::run(&cfg, audio_rx, |ev| match ev {
+                                volc::Event::Level(peak) => emit(VT_LEVEL_BASE + peak, ""),
+                                volc::Event::Partial(t) => emit(VT_EVENT_PARTIAL, &t),
+                            }).await?;
+                            let raw = raw.unwrap_or_default();
+                            if enabled && !raw.trim().is_empty() {
+                                emit(VT_EVENT_POLISHING, &raw);
+                                match polish::edit(&raw, &cfg.hotwords).await {
+                                    Ok(text) => emit(VT_EVENT_FINAL, &text),
+                                    Err(_) => emit(VT_EVENT_FALLBACK, ""),
+                                }
+                            } else {
+                                emit(VT_EVENT_FINAL, &raw);
+                            }
+                            Ok(())
+                        } => result,
                     }
                 })
             };
