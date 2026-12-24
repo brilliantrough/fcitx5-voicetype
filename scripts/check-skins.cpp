@@ -1,3 +1,4 @@
+#include "../barposition.h"
 #include "../skinpicker.h"
 #include <QApplication>
 #include <QDir>
@@ -7,10 +8,20 @@
 #include <QTemporaryDir>
 
 int main(int argc, char **argv) {
-  QApplication app(argc, argv);
   QTemporaryDir dir;
   if (!dir.isValid())
     qFatal("Cannot create isolated skin directory");
+  QFile outputs(dir.filePath("screens.conf"));
+  if (!outputs.open(QIODevice::WriteOnly))
+    qFatal("Cannot configure Qt offscreen outputs");
+  outputs.write(R"({"screens":[{"name":"left","width":1920,"height":1080},
+    {"name":"right","x":1920,"width":1920,"height":1080}]})");
+  outputs.close();
+  qunsetenv("QT_SCALE_FACTOR");
+  qunsetenv("QT_SCREEN_SCALE_FACTORS");
+  qputenv("QT_QPA_PLATFORM",
+          "offscreen:configfile=" + outputs.fileName().toUtf8());
+  QApplication app(argc, argv);
   const auto ini = dir.filePath("settings.ini");
   QSettings settings(ini, QSettings::IniFormat);
   settings.setValue("position", QPoint(7, 9));
@@ -26,6 +37,20 @@ int main(int argc, char **argv) {
   const auto classic = picker.current().layout(view);
   if (classic.size != QSize(99, 44) || !classic.polish.contains(62, 22))
     qFatal("Changed default hit targets");
+
+  const BarPosition start{app.primaryScreen(), {1690, 310}};
+  const QPoint press(15, 22);
+  const auto right = start.dragged({860, 22}, press);
+  if (right.screen->name() != "right" ||
+      right.bounded(classic.size) != QPoint(615, 310))
+    qFatal("Pointer crossing the seam was clamped to the first output");
+  const auto back = right.dragged({-933, 90}, press);
+  if (back.screen != start.screen ||
+      back.bounded(classic.size) != QPoint(1587, 378))
+    qFatal("Dragging back lost the screen origin or grab offset");
+  if (start.dragged({229, 22}, press).bounded(classic.size).x() != 1821 ||
+      start.dragged({230, 22}, press).bounded(classic.size).x() != 0)
+    qFatal("Switch outputs at the pointer, not the edge of the bar");
 
   QFile source(":/themes/classic.json");
   if (!source.open(QIODevice::ReadOnly))
@@ -67,5 +92,7 @@ int main(int argc, char **argv) {
   save();
   if (picker.current().height != 44 || list->count() != builtins.size())
     qFatal("A missing cancel control must trigger fallback");
-  qInfo("PASS: skin previews, layout, selection, reload and safe fallback");
+  qInfo(
+      "PASS: dual-screen drag geometry, skin previews, layout, selection, "
+      "reload and safe fallback");
 }

@@ -1,3 +1,4 @@
+#include "barposition.h"
 #include "skinpicker.h"
 #include "wordbook.h"
 #include <LayerShellQt/Window>
@@ -38,10 +39,11 @@ class Bar : public QWidget {
       QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) +
       "/VoiceType/";
   QFile enabled{config + "polish.enabled"};
-  Layer *layer;
+  QWidget preview{nullptr, Qt::FramelessWindowHint | Qt::Tool |
+                               Qt::WindowDoesNotAcceptFocus |
+                               Qt::WindowTransparentForInput};
   QPoint position, press;
   QString pressedMode;
-  bool dragging = false;
   BarLayout row;
   BarView view;
   QElapsedTimer elapsed;
@@ -58,11 +60,13 @@ class Bar : public QWidget {
 
   void resizeBar() {
     pressedMode.clear();
+    preview.hide();
     view.notice = notice.isActive() ? summary : QString();
     row = picker.current().layout(view);
     setFixedSize(row.size);
-    layer->setDesiredSize(size());
-    place(settings.value("position", position).toPoint());
+    Layer::get(windowHandle())->setDesiredSize(size());
+    position = place(
+        *this, {screen(), settings.value("position", position).toPoint()});
   }
 
   void setupComparison() {
@@ -150,16 +154,38 @@ class Bar : public QWidget {
     } else {
       pages->setCurrentIndex(0);
       title.setText(summary.isEmpty() ? "暂无听写记录" : summary);
+      comparison.setScreen(screen());
       comparison.show();
     }
   }
 
-  void place(QPoint p) {
-    const auto size = screen()->size();
-    position = {std::clamp(p.x(), 0, std::max(0, size.width() - width())),
-                std::clamp(p.y(), 0, std::max(0, size.height() - height()))};
-    layer->setMargins({position.x(), position.y(), 0, 0});
-    update();
+  static void setupBarWindow(QWidget &window) {
+    window.setAttribute(Qt::WA_TranslucentBackground);
+    window.setAttribute(Qt::WA_ShowWithoutActivating);
+    window.winId();
+    auto *layer = Layer::get(window.windowHandle());
+    layer->setScope("voicetype-bar");
+    layer->setLayer(Layer::LayerOverlay);
+    layer->setAnchors(Layer::Anchors(Layer::AnchorTop) | Layer::AnchorLeft);
+    layer->setExclusiveZone(-1);
+    layer->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+  }
+
+  static QPoint place(QWidget &window, BarPosition target) {
+    // Layer-shell binds the output at surface creation.
+    const bool switching = window.screen() != target.screen;
+    const bool remap = switching && window.isVisible();
+    if (switching) {
+      window.hide();
+      window.setScreen(target.screen);
+    }
+    const QPoint p = target.bounded(window.size());
+    auto *layer = Layer::get(window.windowHandle());
+    layer->setMargins({p.x(), p.y(), 0, 0});
+    if (remap)
+      window.show();
+    window.update();
+    return p;
   }
 
   void request(const QString &method) {
@@ -246,20 +272,34 @@ public:
   Bar()
       : QWidget(nullptr, Qt::FramelessWindowHint |
                              Qt::WindowDoesNotAcceptFocus | Qt::Tool) {
-    setAttribute(Qt::WA_TranslucentBackground);
-    setAttribute(Qt::WA_ShowWithoutActivating);
+    setupBarWindow(*this);
     setCursor(Qt::PointingHandCursor);
-    winId();
-    layer = Layer::get(windowHandle());
-    layer->setScope("voicetype-bar");
-    layer->setLayer(Layer::LayerOverlay);
-    layer->setAnchors(Layer::Anchors(Layer::AnchorTop) | Layer::AnchorLeft);
-    layer->setExclusiveZone(-1);
-    layer->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+    preview.installEventFilter(this);
+    auto watchScreen = [this](QScreen *s) {
+      connect(s, &QScreen::geometryChanged, this, [this, s] {
+        if (s == screen())
+          resizeBar();
+      });
+    };
+    const auto output = settings.value("screen").toString();
+    for (auto *s : qApp->screens()) {
+      watchScreen(s);
+      if (!output.isEmpty() && s->name() == output)
+        setScreen(s);
+    }
     position = {screen()->size().width() / 2 - 33,
                 screen()->size().height() - 116};
-    connect(screen(), &QScreen::geometryChanged, this,
-            [this] { place(position); });
+    connect(qApp, &QGuiApplication::screenAdded, this, watchScreen);
+    connect(qApp, &QGuiApplication::screenRemoved, this, [this](QScreen *s) {
+      if (s == screen() && qApp->primaryScreen()) {
+        hide();
+        setScreen(qApp->primaryScreen());
+        resizeBar();
+        show();
+      } else if (preview.isVisible()) {
+        resizeBar();
+      }
+    });
     connect(&clock, &QTimer::timeout, this, qOverload<>(&Bar::update));
     setupComparison();
     notice.setSingleShot(true);
@@ -277,32 +317,47 @@ public:
   }
 
   void mousePressEvent(QMouseEvent *e) override {
+    if (preview.isVisible())
+      return;
     press = e->pos();
     pressedMode = view.mode;
-    dragging = false;
+  }
+  bool isDrag(QPoint point) const {
+    return preview.isVisible() || (point - press).manhattanLength() >=
+                                      QApplication::startDragDistance();
   }
   void mouseMoveEvent(QMouseEvent *e) override {
-    if (!(e->buttons() & Qt::LeftButton))
+    if (!(e->buttons() & Qt::LeftButton) || pressedMode != view.mode ||
+        !isDrag(e->pos()))
       return;
-    const QPoint delta = e->pos() - press;
-    if (!dragging &&
-        delta.manhattanLength() < QApplication::startDragDistance())
-      return;
-    dragging = true;
-    place(position + delta);
+    // Keep the source mapped and stationary for the implicit Wayland grab.
+    if (!preview.isVisible()) {
+      if (!preview.windowHandle())
+        setupBarWindow(preview);
+      preview.setFixedSize(size());
+      Layer::get(preview.windowHandle())->setDesiredSize(size());
+      update();
+    }
+    place(preview, BarPosition{screen(), position}.dragged(e->pos(), press));
+    preview.show();
   }
   void mouseReleaseEvent(QMouseEvent *e) override {
     if (pressedMode != view.mode)
       return;
-    if (e->button() == Qt::RightButton &&
+    if (e->button() == Qt::RightButton && !preview.isVisible() &&
         (view.mode == "idle" || view.mode == "offline")) {
       toggleComparison();
       return;
     }
     if (e->button() != Qt::LeftButton)
       return;
-    if (dragging) {
+    if (isDrag(e->pos())) {
+      preview.hide();
+      const auto drop =
+          BarPosition{screen(), position}.dragged(e->pos(), press);
+      position = place(*this, drop);
       settings.setValue("position", position);
+      settings.setValue("screen", drop.screen->name());
     } else if (view.mode == "offline") {
       request("State");
     } else if (pressedMode == "idle" && row.notice.contains(press)) {
@@ -329,8 +384,21 @@ public:
     }
   }
 
+  bool eventFilter(QObject *watched, QEvent *event) override {
+    if (watched == &preview && event->type() == QEvent::Paint) {
+      paintBar(preview);
+      return true;
+    }
+    return QWidget::eventFilter(watched, event);
+  }
   void paintEvent(QPaintEvent *) override {
-    QPainter p(this);
+    if (preview.isVisible())
+      preview.update();
+    else
+      paintBar(*this);
+  }
+  void paintBar(QWidget &window) {
+    QPainter p(&window);
     view.polish = !row.polish.isEmpty() && enabled.exists();
     if (view.mode == "recording")
       view.seconds = elapsed.elapsed() / 1000;

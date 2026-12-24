@@ -54,7 +54,8 @@ cp -n themes/mist.json "$dir/my-theme.json"
 - 配置密钥后，插件加载时即打开麦克风。待机只在内存中循环保留最近 500 ms，KDE 会持续显示麦克风使用中。触发后才连接豆包，先发送预录再发送实时音频；结束或取消后恢复本地缓冲。关闭悬浮条不会停用麦克风，要停采请禁用 Voice Type 插件并重启 Fcitx5。
 - 短按（不足 300 ms）或点击麦克风开始连续听写；再按一次、点击停止，或按一个普通键结束。结束键不会传给应用。系统或应用抢先处理的快捷键除外。
 - 长按说话，松开结束。按 Esc 或点 × 取消。转写期间拦截回车，等文字上屏后再发送。切换输入框会取消本次录音。
-- 在 KDE Wayland 上，安装 Qt 6.5+ 和 LayerShellQt 开发包（Kubuntu：`qt6-base-dev liblayershellqtinterface-dev`），在下方 CMake 配置命令追加 `-DVOICETYPE_BAR=ON`。安装插件、重载输入法后运行 `build/voicetype-bar`。拖动悬浮条可记住位置；灰色表示插件未连接。
+- 在 KDE Wayland 上，安装 Qt 6.5+ 和 LayerShellQt 开发包（Kubuntu：`qt6-base-dev liblayershellqtinterface-dev`），在下方 CMake 配置命令追加 `-DVOICETYPE_BAR=ON`。安装插件、重载输入法后运行 `build/voicetype-bar`。灰色表示插件未连接。
+- 按住悬浮条拖动，鼠标越过屏幕边界时悬浮条跟到另一屏。松手后记住显示器和屏内位置，右键对比窗口也在该屏打开。重启时若原显示器不可用，悬浮条会显示在当前可用的屏幕上。
 - `scripts/check-input` 用私有会话总线和测试识别结果验证按键、提交及取消，不访问麦克风或云端。桌面控制使用用户会话总线 `org.fcitx.VoiceType`，同一会话的进程可以开始和停止听写。
 
 ## 上游说明（默认按键示例）
@@ -149,7 +150,7 @@ scripts/check          # 离线；不安装，不重启桌面输入法
 | --- | --- |
 | `scripts/checks/check_assets.py` | 关键文件缺失或没入库、误收个人配置或录音。比如新增的 `src/*.rs` 完整暂存后通过，只做 `git add -N` 会失败；强制暂存 `ark.json` 也会失败。按路径检查，不扫描文件内容；无 Git 的源码包跳过索引检查。 |
 | ShellCheck、Pyflakes、rustfmt、Clippy、Release 构建 | 脚本、Rust 和 C++ 编译警告、插件链接错误。`build/check` 同时构建插件和悬浮条，不改变常规构建的默认选项。 |
-| `QT_QPA_PLATFORM=offscreen build/check/check-skins` | 检查内置皮肤、点击区域、自定义布局、选择持久化、重载和损坏回退。不启动桌面或录音。 |
+| `QT_QPA_PLATFORM=offscreen build/check/check-skins` | 检查双屏拖动坐标、内置皮肤、点击区域、自定义布局、选择持久化、重载和损坏回退。不启动桌面或录音。 |
 | `cargo test --locked` | 预录、重采样、协议和断连、本地纠错、超时、数字与否定词保护。 |
 | `scripts/check-input` | 私有 D-Bus 上的真实 Fcitx5 配合假核心，检查按键拦截、焦点、敏感输入、取消、跳过、超时、回退和提交次数。 |
 | `scripts/check-input --core` | 只加载本次 Cargo 报告且带离线标记的 Rust 库，停用采集，只连接本机模拟语音和润色服务。检查跨语言传参、请求次数、命中词对去重、原文对比、回退和上屏。 |
