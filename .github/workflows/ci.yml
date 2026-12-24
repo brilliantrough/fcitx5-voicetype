@@ -35,4 +35,7 @@ jobs:
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Run the same offline checks as local development
-        run: scripts/check
+        run: |
+          # The mounted checkout belongs to the runner, not container root.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          scripts/check
