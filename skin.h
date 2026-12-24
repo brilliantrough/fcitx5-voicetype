@@ -28,6 +28,7 @@ struct Skin {
   QColor background, border, text, muted, accent, live, ink;
 
   static std::optional<Skin> load(const QString &fileName);
+  bool slim() const { return height < 38; }
   BarLayout layout(const BarView &view) const;
   void paint(QPainter &p, const BarLayout &row, const BarView &view) const;
   QString panelStyle() const;

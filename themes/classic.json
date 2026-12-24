@@ -1,9 +1,9 @@
 {
   "version": 1,
   "name": "薄荷夜色",
-  "height": 44,
+  "height": 30,
   "spacing": 0,
-  "radius": 21,
+  "radius": 14,
   "buttonRadius": 16,
   "glyph": "mic",
   "waveStyle": "lines",

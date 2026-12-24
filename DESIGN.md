@@ -11,7 +11,7 @@
 | 字段 | 含义与范围 |
 | --- | --- |
 | `version`、`name` | 数字 `1`；单行名称，最多 24 个 UTF-16 代码单元 |
-| `height`、`spacing` | 高度 38–56，每个控件增加的水平空间 0–8 |
+| `height`、`spacing` | 高度 28–56。28–37 使用紧凑布局，38–56 保留原布局。每个控件额外水平空间 0–8 |
 | `radius`、`buttonRadius` | 外框圆角 0 至高度的一半，麦克风按键圆角 0–16 |
 | `glyph`、`waveStyle` | 麦克风 `mic` 或声波 `sound`；音量条 `lines` 或点阵 `dots` |
 | `background`、`border`、`text` | 底色、边框、状态文字和取消图标 |

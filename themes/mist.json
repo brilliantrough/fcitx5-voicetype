@@ -1,9 +1,9 @@
 {
   "version": 1,
   "name": "雾蓝",
-  "height": 46,
-  "spacing": 3,
-  "radius": 13,
+  "height": 30,
+  "spacing": 1,
+  "radius": 9,
   "buttonRadius": 10,
   "glyph": "sound",
   "waveStyle": "dots",

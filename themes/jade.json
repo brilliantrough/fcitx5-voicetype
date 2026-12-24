@@ -1,9 +1,9 @@
 {
   "version": 1,
   "name": "松石",
-  "height": 40,
-  "spacing": 2,
-  "radius": 19,
+  "height": 28,
+  "spacing": 1,
+  "radius": 13,
   "buttonRadius": 16,
   "glyph": "mic",
   "waveStyle": "lines",

@@ -42,7 +42,7 @@ std::optional<Skin> Skin::load(const QString &fileName) {
       !validRow(skin.busy, {"mic", "label", "cancel"}) ||
       (skin.glyph != "mic" && skin.glyph != "sound") ||
       (skin.waveStyle != "lines" && skin.waveStyle != "dots") ||
-      skin.height < 38 || skin.height > 56 || skin.spacing < 0 ||
+      skin.height < 28 || skin.height > 56 || skin.spacing < 0 ||
       skin.spacing > 8 || skin.radius < 0 || skin.radius > skin.height / 2 ||
       skin.buttonRadius < 0 || skin.buttonRadius > 16)
     return {};
@@ -81,25 +81,25 @@ BarLayout Skin::layout(const BarView &view) const {
   };
   for (const auto &item : order.split(' ')) {
     if (item == "grip")
-      add(row.grip, 22);
+      add(row.grip, slim() ? 16 : 22);
     if (item == "mic")
-      add(row.mic, 40);
+      add(row.mic, slim() ? 32 : 40);
     if (item == "polish")
-      add(row.polish, 37);
+      add(row.polish, slim() ? 28 : 37);
     if (item == "timer")
-      add(row.timer, 50);
+      add(row.timer, slim() ? 46 : 50);
     if (item == "wave")
-      add(row.wave, 60);
+      add(row.wave, slim() ? 46 : 60);
     if (item == "label")
-      add(row.label, 110);
+      add(row.label, slim() ? 94 : 110);
     if (item == "cancel" &&
         (view.mode == "recording" || view.mode == "finishing" ||
          view.mode == "polishing"))
-      add(row.cancel, 38);
+      add(row.cancel, slim() ? 28 : 38);
   }
   if (compact && !view.notice.isEmpty())
-    add(row.notice,
-        QFontMetrics(barFont()).horizontalAdvance(view.notice) + 19);
+    add(row.notice, QFontMetrics(barFont()).horizontalAdvance(view.notice) +
+                        (slim() ? 12 : 19));
   row.size = {x, height};
   return row;
 }
@@ -114,13 +114,25 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
   p.setBrush(muted);
   const int y = height / 2;
   if (!row.grip.isEmpty()) {
-    const int center = row.grip.center().x() + (row.grip.left() == 0 ? 4 : -3);
+    const int inset = slim() ? 2 : 4;
+    const int center =
+        row.grip.center().x() + (row.grip.left() == 0 ? inset : 1 - inset);
     for (int x : {center - 2, center + 3})
       for (int dy : {-5, 0, 5})
         p.drawEllipse(QPoint(x, y + dy), 1, 1);
   }
   const bool recordingNow = view.mode == "recording";
   const int cx = row.mic.x() + row.mic.width() / 2;
+  // Scale artwork around its own center, not labels or click targets.
+  auto scaleIcon = [&](int x, qreal scale) {
+    p.save();
+    if (slim()) {
+      p.translate(x, y);
+      p.scale(scale, scale);
+      p.translate(-x, -y);
+    }
+  };
+  scaleIcon(cx, (height - 8) / 32.0);
   p.setBrush(recordingNow ? live : view.mode == "offline" ? muted : accent);
   p.drawRoundedRect(cx - 16, y - 16, 32, 32, buttonRadius, buttonRadius);
   p.setBrush(ink);
@@ -139,7 +151,9 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
     p.drawArc(cx - 6, y - 8, 12, 13, 180 * 16, 180 * 16);
     p.drawLine(cx, y + 5, cx, y + 8);
   }
+  p.restore();
   if (!row.polish.isEmpty()) {
+    scaleIcon(row.polish.center().x(), 0.8);
     p.setPen(Qt::NoPen);
     p.setBrush(view.polish ? accent : muted);
     auto star = [&](int x, int y, int r) {
@@ -154,6 +168,7 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
     };
     star(row.polish.center().x() - 3, y + 2, 10);
     star(row.polish.center().x() + 6, y - 7, 4);
+    p.restore();
   }
   p.setFont(barFont());
   p.setPen(text);
@@ -171,6 +186,7 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
                QString("%1:%2")
                    .arg(view.seconds / 60, 2, 10, QChar('0'))
                    .arg(view.seconds % 60, 2, 10, QChar('0')));
+    scaleIcon(row.wave.center().x(), 0.75);
     p.setPen(QPen(accent, 2.3, Qt::SolidLine, Qt::RoundCap));
     int x = row.wave.center().x() - 26;
     for (int h : view.peaks) {
@@ -181,6 +197,7 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
           p.drawPoint(x, y + dy);
       x += 4;
     }
+    p.restore();
   }
   if (!row.cancel.isEmpty()) {
     p.setPen(QPen(text, 1.8, Qt::SolidLine, Qt::RoundCap));
