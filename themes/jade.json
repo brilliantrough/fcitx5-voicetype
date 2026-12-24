@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "松石",
+  "height": 40,
+  "spacing": 2,
+  "radius": 19,
+  "buttonRadius": 16,
+  "glyph": "mic",
+  "waveStyle": "lines",
+  "idle": "polish mic",
+  "recording": "cancel timer wave mic",
+  "busy": "cancel label mic",
+  "background": "#fcf2fbf5",
+  "border": "#95c6b2",
+  "text": "#103e35",
+  "muted": "#617970",
+  "accent": "#087b61",
+  "live": "#be3945",
+  "ink": "#ffffff"
+}

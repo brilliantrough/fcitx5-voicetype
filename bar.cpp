@@ -1,3 +1,4 @@
+#include "skinpicker.h"
 #include "wordbook.h"
 #include <LayerShellQt/Window>
 #include <QApplication>
@@ -14,13 +15,13 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QSettings>
+#include <QStackedLayout>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QWindow>
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 using Layer = LayerShellQt::Window;
@@ -41,7 +42,8 @@ class Bar : public QWidget {
   QPoint position, press;
   QString pressedMode;
   bool dragging = false;
-  QString mode = "offline";
+  BarLayout row;
+  BarView view;
   QElapsedTimer elapsed;
   QTimer clock, hint, notice;
   QString summary;
@@ -51,12 +53,14 @@ class Bar : public QWidget {
   Transcript before;
   QPlainTextEdit after;
 
+  SkinPicker picker{settings, config + "themes"};
+  QStackedLayout *pages;
+
   void resizeBar() {
-    const bool compact = mode == "idle" || mode == "offline";
-    const int noticeWidth =
-        118 + QFontMetrics(QFont("Sans Serif", 10, QFont::Medium))
-                  .horizontalAdvance(summary);
-    setFixedSize(notice.isActive() ? noticeWidth : (compact ? 99 : 210), 44);
+    pressedMode.clear();
+    view.notice = notice.isActive() ? summary : QString();
+    row = picker.current().layout(view);
+    setFixedSize(row.size);
     layer->setDesiredSize(size());
     place(settings.value("position", position).toPoint());
   }
@@ -69,24 +73,33 @@ class Bar : public QWidget {
     auto *card = new QWidget;
     card->setObjectName("card");
     outer->addWidget(card);
-    comparison.setStyleSheet(
-        "#card{background:#1b1f29;border:1px solid #424956;border-radius:14px;}"
-        "QLabel{color:#a9b5c9;font-size:14px;} "
-        "QLabel#title{color:#82ebcf;font-weight:600;}"
-        "QPlainTextEdit{color:#f1f5f9;background:#252b37;border:0;border-"
-        "radius:8px;padding:8px;font-size:15px;}"
-        "QPushButton{color:#e2e8f0;background:#343c49;padding:6px "
-        "12px;border-radius:6px;}"
-        "QPushButton:hover{background:#495466;}");
+    auto applySkin = [this] {
+      comparison.setStyleSheet(picker.current().panelStyle());
+      resizeBar();
+    };
+    connect(&picker, &SkinPicker::changed, this, applySkin);
+    applySkin();
     card->setAttribute(Qt::WA_StyledBackground);
     comparison.setAttribute(Qt::WA_TranslucentBackground);
-    auto *layout = new QVBoxLayout(card);
+    pages = new QStackedLayout(card);
+    auto *details = new QWidget;
+    pages->addWidget(details);
+    pages->addWidget(&picker);
+    auto *layout = new QVBoxLayout(details);
     layout->setContentsMargins(18, 16, 18, 18);
     layout->setSpacing(9);
     auto *row = new QHBoxLayout;
     layout->addLayout(row);
     title.setObjectName("title");
     row->addWidget(&title, 1);
+    auto *skins = new QPushButton("皮肤");
+    row->addWidget(skins);
+    connect(skins, &QPushButton::clicked, this, [this] {
+      picker.reload();
+      pages->setCurrentWidget(&picker);
+    });
+    connect(&picker, &SkinPicker::back, this,
+            [this] { pages->setCurrentIndex(0); });
     auto *book = new QPushButton("错词本");
     row->addWidget(book);
     connect(book, &QPushButton::clicked, this, [this] {
@@ -135,11 +148,11 @@ class Bar : public QWidget {
     if (comparison.isVisible()) {
       comparison.hide();
     } else {
+      pages->setCurrentIndex(0);
       title.setText(summary.isEmpty() ? "暂无听写记录" : summary);
       comparison.show();
     }
   }
-  std::array<int, 14> peaks{};
 
   void place(QPoint p) {
     const auto size = screen()->size();
@@ -169,21 +182,21 @@ class Bar : public QWidget {
 
 private slots:
   void state(const QString &next) {
-    mode = next;
+    view.mode = next;
     hint.stop();
     notice.stop();
     comparison.hide();
-    if (mode == "recording") {
+    if (view.mode == "recording") {
       elapsed.start();
-      peaks.fill(0);
+      view.peaks.fill(0);
       clock.start(250);
     } else {
       clock.stop();
     }
     resizeBar();
-    setAccessibleName(mode == "recording"   ? "停止语音输入"
-                      : mode == "polishing" ? "跳过润色，保留本地纠错"
-                                            : "语音输入与 AI 润色");
+    setAccessibleName(view.mode == "recording"   ? "停止语音输入"
+                      : view.mode == "polishing" ? "跳过润色，保留本地纠错"
+                                                 : "语音输入与 AI 润色");
   }
 
   void message(const QString &text) {
@@ -214,15 +227,16 @@ private slots:
         summary += " · 已用原文";
       summary += QString(" · %1 秒").arg(ms / 1000.0, 0, 'f', 2);
     }
-    if (mode == "idle" && reason != "raw") {
+    if (view.mode == "idle" && reason != "raw") {
       notice.start(2600);
       resizeBar();
     }
   }
 
   void level(int value) {
-    if (mode != "recording")
+    if (view.mode != "recording")
       return;
+    auto &peaks = view.peaks;
     std::rotate(peaks.begin(), peaks.begin() + 1, peaks.end());
     peaks.back() = qRound(10 * std::sqrt(value / 100.0));
     update();
@@ -264,7 +278,7 @@ public:
 
   void mousePressEvent(QMouseEvent *e) override {
     press = e->pos();
-    pressedMode = mode;
+    pressedMode = view.mode;
     dragging = false;
   }
   void mouseMoveEvent(QMouseEvent *e) override {
@@ -278,9 +292,10 @@ public:
     place(position + delta);
   }
   void mouseReleaseEvent(QMouseEvent *e) override {
-    if (pressedMode != mode)
+    if (pressedMode != view.mode)
       return;
-    if (e->button() == Qt::RightButton && mode == "idle") {
+    if (e->button() == Qt::RightButton &&
+        (view.mode == "idle" || view.mode == "offline")) {
       toggleComparison();
       return;
     }
@@ -288,11 +303,11 @@ public:
       return;
     if (dragging) {
       settings.setValue("position", position);
-    } else if (mode == "offline") {
+    } else if (view.mode == "offline") {
       request("State");
-    } else if (pressedMode == "idle" && press.x() >= 99) {
+    } else if (pressedMode == "idle" && row.notice.contains(press)) {
       toggleComparison();
-    } else if (pressedMode == "idle" && press.x() >= 62 && press.x() < 99) {
+    } else if (pressedMode == "idle" && row.polish.contains(press)) {
       if (enabled.exists()) {
         if (!enabled.remove())
           message("切换失败");
@@ -304,89 +319,22 @@ public:
         message("切换失败");
       }
       update();
-    } else if ((mode == "recording" || mode == "finishing" ||
-                mode == "polishing") &&
-               press.x() >= width() - 38) {
+    } else if ((view.mode == "recording" || view.mode == "finishing" ||
+                view.mode == "polishing") &&
+               row.cancel.contains(press)) {
       request("Cancel");
-    } else if (mode == "idle" || mode == "recording" || mode == "polishing") {
+    } else if (view.mode == "idle" || view.mode == "recording" ||
+               view.mode == "polishing") {
       request("Toggle");
     }
   }
 
   void paintEvent(QPaintEvent *) override {
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(QColor(255, 255, 255, 65), 1));
-    p.setBrush(QColor(27, 31, 41, 242));
-    p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 21, 21);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor("#939bac"));
-    for (int x : {12, 17})
-      for (int y : {17, 22, 27})
-        p.drawEllipse(QPoint(x, y), 1, 1);
-    const bool live = mode == "recording";
-    p.setBrush(QColor(live                ? "#ff696d"
-                      : mode == "offline" ? "#9199ab"
-                                          : "#82ebcf"));
-    p.drawEllipse(QPoint(42, 22), 16, 16);
-    const QColor ink("#17202a");
-    p.setBrush(ink);
-    if (live) {
-      p.drawRoundedRect(36, 16, 12, 12, 3, 3);
-    } else {
-      p.drawRoundedRect(39, 13, 6, 11, 3, 3);
-      p.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap));
-      p.drawArc(36, 14, 12, 13, 180 * 16, 180 * 16);
-      p.drawLine(42, 27, 42, 30);
-    }
-    if (mode == "idle" || mode == "offline") {
-      p.setPen(Qt::NoPen);
-      p.setBrush(enabled.exists() ? QColor("#82ebcf") : QColor("#939bac"));
-      auto star = [&](int x, int y, int r) {
-        p.drawPolygon(QPolygon({{x, y - r},
-                                {x + r / 3, y - r / 3},
-                                {x + r, y},
-                                {x + r / 3, y + r / 3},
-                                {x, y + r},
-                                {x - r / 3, y + r / 3},
-                                {x - r, y},
-                                {x - r / 3, y - r / 3}}));
-      };
-      star(76, 24, 10);
-      star(85, 15, 4);
-      if (notice.isActive()) {
-        p.setPen(Qt::white);
-        p.setFont(QFont("Sans Serif", 10, QFont::Medium));
-        p.drawText(97, 0, width() - 107, 44, Qt::AlignCenter, summary);
-      }
-      return;
-    }
-    p.setFont(QFont("Sans Serif", 10, QFont::Medium));
-    p.setPen(Qt::white);
-    if (live) {
-      const int seconds = elapsed.elapsed() / 1000;
-      p.drawText(66, 0, 50, 44, Qt::AlignCenter,
-                 QString("%1:%2")
-                     .arg(seconds / 60, 2, 10, QChar('0'))
-                     .arg(seconds % 60, 2, 10, QChar('0')));
-      p.setPen(QPen(QColor("#82ebcf"), 2.3, Qt::SolidLine, Qt::RoundCap));
-      int x = 122;
-      for (int h : peaks) {
-        p.drawLine(x, 21 - h, x, 23 + h);
-        x += 4;
-      }
-    } else {
-      const QString label = mode == "focus"       ? "请先点输入框"
-                            : mode == "polishing" ? "正在润色…"
-                            : mode == "finishing" ? "正在转写…"
-                                                  : mode;
-      p.drawText(60, 0, 115, 44, Qt::AlignCenter, label);
-      if (mode != "finishing" && mode != "polishing")
-        return;
-    }
-    p.setPen(QPen(Qt::white, 1.8, Qt::SolidLine, Qt::RoundCap));
-    p.drawLine(186, 17, 196, 27);
-    p.drawLine(186, 27, 196, 17);
+    view.polish = !row.polish.isEmpty() && enabled.exists();
+    if (view.mode == "recording")
+      view.seconds = elapsed.elapsed() / 1000;
+    picker.current().paint(p, row, view);
   }
 };
 

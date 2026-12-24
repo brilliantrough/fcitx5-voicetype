@@ -27,5 +27,6 @@ printf '%s\n' '== Release plugin and Wayland bar =='
 unset CARGO_BUILD_TARGET
 cmake -B build/check -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOICETYPE_BAR=ON \
     -DCMAKE_CXX_FLAGS='-Wall -Wextra -Werror'
-cmake --build build/check
+cmake --build build/check --target all check-skins
+QT_QPA_PLATFORM=offscreen build/check/check-skins
 printf '%s\n' 'PASS: offline checks' 'SKIP: real microphone, paid services, desktop interaction and human review'

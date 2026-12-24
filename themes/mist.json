@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "雾蓝",
+  "height": 46,
+  "spacing": 3,
+  "radius": 13,
+  "buttonRadius": 10,
+  "glyph": "sound",
+  "waveStyle": "dots",
+  "idle": "mic polish grip",
+  "recording": "mic wave timer cancel",
+  "busy": "mic label cancel",
+  "background": "#fcffffff",
+  "border": "#b8c8e1",
+  "text": "#162945",
+  "muted": "#687891",
+  "accent": "#275de4",
+  "live": "#d33855",
+  "ink": "#ffffff"
+}

@@ -1,0 +1,34 @@
+#pragma once
+
+#include <QColor>
+#include <QRect>
+#include <QString>
+#include <array>
+#include <optional>
+
+class QPainter;
+
+// The renderer gets status information, never a session or a transcript.
+struct BarView {
+  QString mode = "offline";
+  QString notice;
+  bool polish = false;
+  int seconds = 0;
+  std::array<int, 14> peaks{};
+};
+
+struct BarLayout {
+  QSize size;
+  QRect grip, mic, polish, timer, wave, label, cancel, notice;
+};
+
+struct Skin {
+  QString name, idle, recording, busy, glyph, waveStyle;
+  int height, spacing, radius, buttonRadius;
+  QColor background, border, text, muted, accent, live, ink;
+
+  static std::optional<Skin> load(const QString &fileName);
+  BarLayout layout(const BarView &view) const;
+  void paint(QPainter &p, const BarLayout &row, const BarView &view) const;
+  QString panelStyle() const;
+};

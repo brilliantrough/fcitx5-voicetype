@@ -35,7 +35,8 @@ class Transcript : public QPlainTextEdit {
     QTextEdit::ExtraSelection range;
     range.cursor = cursorForPosition(e->pos());
     range.cursor.setPosition(anchor, QTextCursor::KeepAnchor);
-    range.format.setBackground(QColor("#325b6b"));
+    range.format.setBackground(palette().highlight());
+    range.format.setForeground(palette().highlightedText());
     setExtraSelections({range});
   }
 
