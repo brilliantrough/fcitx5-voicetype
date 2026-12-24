@@ -1,0 +1,335 @@
+#!/usr/bin/python3 -I
+"""Install the desktop fork on Kubuntu. Only the shared object needs sudo."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess as sp
+import sys
+import sysconfig
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / 'build/check'
+HOME = Path.home()
+UNIT = 'voicetype-bar.service'
+FCITX = 'org.fcitx.Fcitx5'
+VOICE = 'org.fcitx.VoiceType'
+BUS = ('busctl', '--user', '--auto-start=no')
+KEYBOARD = ('org.kde.KWin', '/VirtualKeyboard', 'org.kde.kwin.VirtualKeyboard', 'enabled')
+
+
+def xdg(name, default):
+    path = Path(os.getenv('XDG_' + name + '_HOME') or HOME / default)
+    if not path.is_absolute():
+        raise ValueError(f'XDG_{name}_HOME 必须是绝对路径')
+    return path
+
+
+STATE = xdg('STATE', '.local/state') / 'voicetype'
+FILES = {
+    'plugin': Path('/usr/lib') / sysconfig.get_config_var('MULTIARCH') / 'fcitx5/libvoicetype.so',
+    'addon': xdg('DATA', '.local/share') / 'fcitx5/addon/voicetype.conf',
+    'bar': HOME / '.local/bin/voicetype-bar',
+    'unit': xdg('CONFIG', '.config') / 'systemd/user' / UNIT,
+}
+
+
+def output(*cmd):
+    return sp.check_output(cmd, text=True).strip()
+
+
+def build(bar):
+    tools = ['cmake', 'ninja', 'c++', 'cargo', 'rustc', 'pkg-config']
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        raise ValueError(f'缺少 {missing}，依赖安装命令见 README → Install')
+    sp.run(['pkg-config', '--print-errors', '--exists', 'Fcitx5Core >= 5.1', 'alsa'], check=True)
+    if Path(output('pkg-config', '--variable=libdir', 'Fcitx5Core')) != FILES['plugin'].parents[1]:
+        raise ValueError('非发行版 Fcitx5 路径，请按 README 手动安装')
+    env = os.environ.copy()
+    env.pop('CARGO_BUILD_TARGET', None)
+    sp.run(['cmake', '-S', ROOT, '-B', BUILD, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+            '-DVOICETYPE_BAR=' + ('ON' if bar else 'OFF'), '-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror'],
+           check=True, env=env)
+    sp.run(['cmake', '--build', BUILD], check=True, env=env)
+    files = {'plugin': BUILD / 'libvoicetype.so', 'addon': ROOT / 'fcitx5/voicetype.conf'}
+    if bar:
+        files.update(bar=BUILD / 'voicetype-bar', unit=ROOT / UNIT)
+    return {key: path.read_bytes() for key, path in files.items()}
+
+
+def read(path):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f'拒绝操作非普通文件：{path}')
+    return path.read_bytes() if path.exists() else None
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def save(before, after, enabled, active):
+    # Publish the backup and expected installed versions together, before replacing any file.
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        archive = Path(tmp) / 'last.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            for key, data in before.items():
+                if data is not None:
+                    z.writestr(key, data)
+            z.writestr('receipt', json.dumps({'installed': {k: digest(v) for k, v in after.items()},
+                                              'enabled': enabled, 'active': active}))
+        archive.replace(STATE / 'pending.zip')
+
+
+def previous(path):
+    if not path.exists():
+        return {}, {}, False, False
+    with zipfile.ZipFile(path) as z:
+        info = json.loads(z.read('receipt'))
+        installed = info['installed']
+        if not installed.keys() <= FILES.keys():
+            raise ValueError('安装记录无效')
+        old = {k: z.read(k) if k in z.namelist() else None for k in installed}
+        return installed, old, info['enabled'], info['active']
+
+
+def sudo(*args, **kwargs):
+    return sp.run(['sudo', *args], check=True, **kwargs)
+
+
+def replace(key, data):
+    path = FILES[key]
+    if key == 'plugin':
+        # Never run the checkout as root or truncate a mapped library in place.
+        if data is None:
+            sudo('rm', '--', path)
+            return
+        stage = sudo('mktemp', str(path) + '.XXXXXXXX', capture_output=True, text=True).stdout.strip()
+        try:
+            sudo('tee', stage, input=data, stdout=sp.DEVNULL)
+            sudo('chmod', '0644', stage)
+            sudo('mv', '-fT', stage, path)
+        finally:
+            if Path(stage).exists():
+                sudo('rm', '--', stage)
+    elif data is None:
+        path.unlink()
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            stage = Path(tmp) / path.name
+            stage.write_bytes(data)
+            stage.chmod(0o755 if key == 'bar' else 0o644)
+            stage.replace(path)
+
+
+def owner(name):
+    dbus = (*BUS, 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus')
+    if output(*dbus, 'NameHasOwner', 's', name) == 'b true':
+        return output(*dbus, 'GetConnectionUnixProcessID', 's', name).split()[1]
+    return None
+
+
+def idle():
+    pid = owner(VOICE)
+    if not pid and not loaded():
+        return
+    if not pid or pid != owner(FCITX):
+        raise ValueError('无法确认已加载插件的听写状态，停止操作')
+    if output(*BUS, 'call', VOICE, '/VoiceType', VOICE, 'State') != 's "idle"':
+        raise ValueError('正在听写或处理中，结束后再执行')
+
+
+def loaded():
+    pid = owner(FCITX)
+    if not pid:
+        raise ValueError('请先在 KDE 系统设置中启用 Fcitx5 输入法')
+    return [line.split(maxsplit=5) for line in Path(f'/proc/{pid}/maps').read_text().splitlines()
+            if '/libvoicetype.so' in line]
+
+
+def matches(installed):
+    maps = loaded()
+    if not installed:
+        return not maps and not owner(VOICE)
+    lib = FILES['plugin']
+    return bool(maps and maps[0][5] == str(lib) and int(maps[0][4]) == lib.stat().st_ino
+                and owner(VOICE) == owner(FCITX))
+
+
+def bar_matches():
+    pid = owner(VOICE + '.Bar')
+    return pid and Path(f'/proc/{pid}/exe').samefile(FILES['bar'])
+
+
+def verify(installed, active):
+    if not matches(installed):
+        raise ValueError('桌面插件与安装计划不符，请检查插件是否启用并重新登录')
+    if active and not bar_matches():
+        raise ValueError('悬浮条未加载目标版本')
+
+
+def check_kwin():
+    pid = owner(FCITX)
+    parent = Path(f'/proc/{pid}/stat').read_text().split()[3]
+    if (Path(f'/proc/{parent}/comm').read_text().strip() != 'kwin_wayland'
+            or output(*BUS, 'get-property', *KEYBOARD) != 'b true'):
+        raise ValueError('只自动重载 KWin 管理的 Fcitx5，请先在系统设置中启用')
+
+
+def restart():
+    check_kwin()
+    idle()
+    try:
+        sp.run([*BUS, 'set-property', *KEYBOARD, 'b', 'false'], check=True)
+    finally:
+        sp.run([*BUS, 'set-property', *KEYBOARD, 'b', 'true'], check=True)
+
+
+def service(*args):
+    sp.run(['systemctl', '--user', *args], check=True)
+
+
+def bar_state():
+    state = output('systemctl', '--user', 'show', UNIT, '-p', 'UnitFileState', '--value')
+    if state not in ('', 'enabled', 'disabled'):
+        raise ValueError(f'请先核对悬浮条服务状态：{state}')
+    pid = output('systemctl', '--user', 'show', UNIT, '-p', 'MainPID', '--value')
+    if owner(VOICE + '.Bar') not in (None, pid):
+        raise ValueError('请先退出手动启动的悬浮条')
+    return state == 'enabled', pid != '0'
+
+
+def deploy(args):
+    last, pending = STATE / 'last.zip', STATE / 'pending.zip'
+    recovering = pending.exists()
+    if recovering:
+        if args.action != 'rollback':
+            raise ValueError('上次变更未完成，请先执行 scripts/install rollback')
+        print('恢复中断前的安装，不覆盖上一份回滚点。')
+    installed, old, was_enabled, was_active = previous(pending if recovering else last)
+    if args.action == 'install':
+        target = build(not args.no_bar)
+    elif not installed:
+        raise ValueError('没有本工具的安装记录，拒绝删除或覆盖现有文件')
+    elif args.action == 'rollback':
+        target = old
+    else:
+        target = dict.fromkeys(installed)
+    # A plugin-only upgrade must retain the bar in the uninstall receipt.
+    before = {k: read(FILES[k]) for k in installed.keys() | target.keys()}
+    for k, expected in installed.items():
+        if digest(before[k]) != expected and not (recovering and before[k] == old[k]):
+            raise ValueError(f'安装后文件已被外部修改：{FILES[k]}，请先核对')
+    if args.action == 'install':
+        for k in ('addon', 'unit'):
+            if k in target and k not in installed and before[k] not in (None, target[k]):
+                raise ValueError(f'保留已有自定义文件，请先核对：{FILES[k]}')
+    after = before | target
+    changes = [k for k in FILES if k in after and before[k] != after[k]]
+    enabled, active = bar_state() if 'unit' in after else (False, False)
+    if args.action == 'rollback':
+        enable, start = was_enabled, was_active
+    elif args.action == 'uninstall':
+        enable, start = False, False
+    else:
+        enable = enabled or args.autostart
+        start = active or args.autostart or ('bar' in target and before['bar'] is None)
+    print('本次计划（不修改听写配置和密钥）：')
+    for k, path in FILES.items():
+        if k in target:
+            action = ('不变' if k not in changes else '移除' if after[k] is None else
+                      '新增' if before[k] is None else '替换')
+            print('  系统 sudo' if k == 'plugin' else '  当前用户', action, path)
+    restart_bar = start and (not active or 'bar' in changes or 'unit' in changes or not bar_matches())
+    if 'unit' in after:
+        print(f'  悬浮条 自启动 {enabled} → {enable}，运行 {active} → {start}，重新启动 {restart_bar}')
+    reload = bool({'plugin', 'addon'} & set(changes)) or not matches(after['plugin'] is not None)
+    if reload:
+        check_kwin()
+    print('  KWin 重载 Fcitx5：', '是' if reload else '否')
+    adopt = target.keys() - installed.keys()
+    if adopt:
+        print('  纳入卸载管理（含同名旧版）：', ', '.join(sorted(adopt)))
+    if args.dry_run:
+        return
+    update = changes or adopt or (enabled, active) != (enable, start)
+    if update or reload or restart_bar or recovering:
+        if not args.yes and input('按上述计划执行？[y/N] ').lower() != 'y':
+            raise ValueError('已取消')
+        if 'plugin' in changes:
+            sudo('-v')
+        idle()
+        if any(read(FILES[k]) != before[k] for k in before):
+            raise ValueError('预览后文件已变化，请重新执行')
+        if update and not recovering:
+            save(before, after, enabled, active)
+        if active and not start:
+            service('stop', UNIT)
+        if enabled and not enable:
+            service('disable', UNIT)
+        for k in changes:
+            replace(k, after[k])
+        if 'unit' in changes:
+            service('daemon-reload')
+        if reload:
+            restart()
+        if enable and not enabled:
+            service('enable', UNIT)
+        if restart_bar:
+            service('restart', UNIT)
+    if any(read(FILES[k]) != after[k] for k in after):
+        raise ValueError('安装文件校验失败')
+    for attempt in range(40):
+        try:
+            verify(after['plugin'] is not None, start)
+            if 'unit' in after and bar_state() != (enable, start):
+                raise ValueError('悬浮条服务状态与计划不符')
+            break
+        except (ValueError, FileNotFoundError):
+            if attempt == 39:
+                raise
+            time.sleep(0.15)
+    if recovering:
+        pending.unlink()
+    elif update:
+        pending.replace(last)
+    print('已核对安装文件和当前桌面的加载状态。')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['install', 'rollback', 'uninstall'], nargs='?', default='install')
+    parser.add_argument('--dry-run', action='store_true', help='构建并预览，不部署')
+    parser.add_argument('-y', '--yes', action='store_true', help='显示计划后直接执行')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--no-bar', action='store_true', help='只安装插件，保留已有悬浮条')
+    group.add_argument('--autostart', action='store_true', help='启用悬浮条自启动')
+    args = parser.parse_args()
+    if args.action != 'install' and (args.no_bar or args.autostart):
+        parser.error('悬浮条选项只用于安装')
+    if (os.geteuid() == 0 or os.getenv('XDG_SESSION_TYPE') != 'wayland'
+            or 'KDE' not in os.getenv('XDG_CURRENT_DESKTOP', '')):
+        parser.error('请在 KDE Wayland 桌面以普通用户执行，不要 sudo 整个脚本')
+    if not FILES['plugin'].parent.is_dir() or os.getenv('FCITX_ADDON_DIRS'):
+        parser.error('需要发行版 Fcitx5 默认插件目录')
+    if sp.run(['dpkg-query', '-S', FILES['plugin']], capture_output=True, check=False).returncode != 1:
+        parser.error('系统插件可能由软件包管理，拒绝接管')
+    if not args.dry_run:
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(STATE, os.O_DIRECTORY)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    deploy(args)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, EOFError, ValueError, KeyError, zipfile.BadZipFile, sp.CalledProcessError) as error:
+        sys.exit(f'未完成：{error}。若已部署变更，先用 scripts/install rollback --dry-run 核对恢复计划。')

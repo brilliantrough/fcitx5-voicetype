@@ -9,6 +9,7 @@ ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt
            'skin.cpp', 'skin.h', 'skinpicker.cpp', 'skinpicker.h', 'scripts/check-skins.cpp',
            'themes/classic.json', 'themes/jade.json', 'themes/mist.json',
            'scripts/check', 'scripts/check-input', 'scripts/check-input.py',
+           'scripts/install', 'scripts/migrate.py', 'scripts/check-install.py', 'voicetype-bar.service',
            'scripts/check_core.py', 'scripts/fixture.cpp', 'scripts/checks/check_assets.py')
 
 
@@ -36,7 +37,7 @@ def check():
             indexed.add(name)
         path = Path(name)
         if (path.name in {'ark.json', 'corrections.json', 'polish.enabled', '.env'}
-                or path.suffix.lower() in {'.wav', '.pcm'}
+                or path.suffix.lower() in {'.wav', '.pcm', '.voicetype'}
                 or path.parts[-2:] == ('conf', 'voicetype.conf')):
             raise SystemExit(f'请从 Git 索引移除个人配置或录音，保留本地文件：{name}')
     # ls-files also reports intent-to-add entries, which a commit would omit.

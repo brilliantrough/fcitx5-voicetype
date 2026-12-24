@@ -11,3 +11,4 @@ polish.enabled
 .env
 *.wav
 *.pcm
+*.voicetype

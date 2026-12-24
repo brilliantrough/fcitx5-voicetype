@@ -4,14 +4,15 @@
 
 这是 [peter209393/fcitx5-voicetype](https://github.com/peter209393/fcitx5-voicetype) 的桌面版 Fork，沿用 [MIT 许可](LICENSE)。短按快捷键或点击悬浮麦克风开始听写，长按则松手结束。豆包在线识别语音，Fcitx5 把文字送到当前输入框，不模拟按键，也不占用剪贴板。
 
-`desktop` 是默认开发分支。安装请看 [Install](#install) 和 [Configure](#configure)；需要悬浮条时，请先看[录音与快捷键](#录音与快捷键)中的额外依赖和构建选项。配置语音密钥后，插件会常驻采集最近 500 ms 的音频，待机不上传。
+`desktop` 是默认开发分支。Kubuntu 用户可用 [scripts/install](#install) 安装插件和悬浮条，再按 [Configure](#configure) 配置语音密钥。配置语音密钥后，插件会常驻采集最近 500 ms 的音频，待机不上传。
 
 ### Roadmap
 
-以下功能尚未实现，按计划优先级排列。每项的验收条件和进展见对应 Issue。
+桌面分支进入日常维护，以实际使用反馈和兼容性修复为主。
 
-1. [一键安装、升级与跨机器迁移](https://github.com/brilliantrough/fcitx5-voicetype/issues/1)：保留已有配置，支持回滚和卸载。
-2. [长语音停顿预润色](https://github.com/brilliantrough/fcitx5-voicetype/issues/3)：利用自然停顿减少录音结束后的等待，同时评估额外调用费用。
+- [安装、升级与迁移 #1](https://github.com/brilliantrough/fcitx5-voicetype/issues/1)：已有[安装、回滚、卸载和换机工具](#install)，面向 Kubuntu 26.04 的单用户桌面。
+- [个人错词本 #2](https://github.com/brilliantrough/fcitx5-voicetype/issues/2)：已支持[从听写对比添加词对、本地纠正和单次润色](#个人错词本)。
+- [长语音停顿预润色 #3](https://github.com/brilliantrough/fcitx5-voicetype/issues/3)：暂缓。当前只在终稿后请求一次，不提前上传草稿。若长语音等待仍影响使用，再比较延迟、回退率与费用。
 
 ### 悬浮条皮肤
 
@@ -89,6 +90,48 @@ hold Alt_R ──► fcitx5 module (C++) ──► Rust core: microphone ──�
 
 ## Install
 
+### Kubuntu 26.04 桌面版
+
+在 KDE Wayland 的「系统设置 → 键盘 → 虚拟键盘」中选用 Fcitx5。以下命令在仓库根目录运行。首次准备依赖需要管理员权限；首次构建可能联网下载 Cargo 依赖。
+
+```sh
+sudo apt install build-essential pkg-config cmake ninja-build extra-cmake-modules cargo \
+  libasound2-dev fcitx5 libfcitx5core-dev qt6-base-dev liblayershellqtinterface-dev \
+  python3 systemd sudo
+./scripts/install                # 构建，显示变更，确认后安装；升级时在新版源码中重跑
+```
+
+默认安装插件和悬浮条，首次安装悬浮条时启动它。加 `--autostart` 同时启用登录自启动；不加则保留原设置。加 `--no-bar` 只装插件，已有悬浮条保持原样，不需要 Qt 和 LayerShellQt 开发包。加 `--dry-run` 只构建和预览；`-y` 显示计划后不再询问。**不要用 sudo 运行整个脚本。**
+
+- 系统级：仅替换 `/usr/lib/<架构>/fcitx5/libvoicetype.so` 时使用 sudo。它由整台机器共用，不要在多人共用的安装上直接运行。脚本不接管 dpkg 管理的插件。
+- 用户级：安装 `~/.local/share/fcitx5/addon/voicetype.conf`、`~/.local/bin/voicetype-bar` 和 `~/.config/systemd/user/voicetype-bar.service`。**插件描述不是个人配置**，不会覆盖 `~/.config/fcitx5/conf/voicetype.conf`、输入法设置或 `~/.config/VoiceType/`。
+- 应用变更时请暂停听写。脚本检查空闲状态，只在必要时通过 KWin 重载 Fcitx5，并核对当前进程实际加载的文件。悬浮条重启会清空最近一次对比。若系统使用其他方式启动 Fcitx5，请用下方手动安装方式。
+
+### 回滚和卸载
+
+```sh
+./scripts/install rollback --dry-run   # 预览上一次变更前的文件和服务状态
+./scripts/install rollback             # 确认后恢复
+./scripts/install uninstall            # 移除受管文件，保留个人配置和备份
+```
+
+首次确认会把计划中的同名旧版纳入卸载范围。变更前先备份到 `~/.local/state/voicetype/pending.zip`，验证通过后才替换 `last.zip`。重复安装相同版本不挤掉上一份备份。回滚本身也是一次变更。若中途失败，先预览并执行回滚，恢复中断前的状态；若文件被外部修改，脚本会停止，不要直接删除备份。配置、数据、状态目录分别遵循 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`。
+
+### 换机器
+
+```sh
+# 旧机器：文件含个人词汇，放在仓库外，私下传输
+./scripts/migrate.py export ~/personal.voicetype
+# 新机器：建议在首次安装和配置密钥前导入
+./scripts/migrate.py import ~/personal.voicetype --dry-run
+./scripts/migrate.py import ~/personal.voicetype
+./scripts/install --autostart
+```
+
+迁移热词、快捷键、错词本、皮肤选择和自定义皮肤。导出文件权限为 0600，不含密钥配置、`ark.json`、润色开关、设备、屏幕位置和自由文本上下文。只导入自己信任的文件。导出不覆盖旧包，导入按文件跳过已存在的配置，不合并；已有配置时请手动核对。新机器需单独配置密钥，按需开启润色。若已在运行，重新登录后检查效果。
+
+### 手动构建
+
 Requirements: `fcitx5` (≥ 5.1) with development headers, `extra-cmake-modules`, `cmake`, `ninja`, `alsa-lib`, a Rust toolchain.
 
 ```sh
@@ -103,7 +146,7 @@ sudo cmake --install build --strip
 fcitx5 -r   # restart fcitx5 to load the addon
 ```
 
-To remove it: `sudo rm /usr/lib/fcitx5/libvoicetype.so /usr/share/fcitx5/addon/voicetype.conf` and restart fcitx5.
+手动安装的文件以 `build/install_manifest.txt` 为准。卸载时只移除核对过的安装文件，再重新登录。不要删除个人配置。
 
 ## Configure
 
@@ -151,11 +194,12 @@ scripts/check          # 离线；不安装，不重启桌面输入法
 | `scripts/checks/check_assets.py` | 关键文件缺失或没入库、误收个人配置或录音。比如新增的 `src/*.rs` 完整暂存后通过，只做 `git add -N` 会失败；强制暂存 `ark.json` 也会失败。按路径检查，不扫描文件内容；无 Git 的源码包跳过索引检查。 |
 | ShellCheck、Pyflakes、rustfmt、Clippy、Release 构建 | 脚本、Rust 和 C++ 编译警告、插件链接错误。`build/check` 同时构建插件和悬浮条，不改变常规构建的默认选项。 |
 | `QT_QPA_PLATFORM=offscreen build/check/check-skins` | 检查双屏拖动坐标、内置皮肤、点击区域、自定义布局、选择持久化、重载和损坏回退。不启动桌面或录音。 |
+| `python3 -I -B -O scripts/check-install.py` | 在临时目录验证预览、安装、重复执行、升级、回滚、卸载和配置迁移。模拟提权、桌面重载与服务控制，不操作真实系统。 |
 | `cargo test --locked` | 预录、重采样、协议和断连、本地纠错、超时、数字与否定词保护。 |
 | `scripts/check-input` | 私有 D-Bus 上的真实 Fcitx5 配合假核心，检查按键拦截、焦点、敏感输入、取消、跳过、超时、回退和提交次数。 |
 | `scripts/check-input --core` | 只加载本次 Cargo 报告且带离线标记的 Rust 库，停用采集，只连接本机模拟语音和润色服务。检查跨语言传参、请求次数、命中词对去重、原文对比、回退和上屏。 |
 
-**人工验收**：在 KDE Wayland 的空白输入框里试用，检查悬浮条和对比窗口是否抢焦点。右键查看识别原文与上屏结果，按自己的表达习惯判断术语、引用、语气和原意是否保留。模拟服务只返回预设结果，不给文本打分，也不要求 Agent 判断真实模型的语义质量。
+**人工验收**：安装后在空白编辑器和终端的空提示符下，口述无害的短词，检查起始音节、Esc 取消、F8 跳过润色后只上屏一次且不执行命令。再在 KDE Wayland 的空白输入框里试用，检查悬浮条和对比窗口是否抢焦点。右键查看识别原文与上屏结果，按自己的表达习惯判断术语、引用、语气和原意是否保留。模拟服务只返回预设结果，不给文本打分，也不要求 Agent 判断真实模型的语义质量。
 
 以下检查各有外部影响，按需单独运行。不要批量运行全部忽略项。`ictest.py` 使用当前桌面的插件与凭据，可能输出听写正文。它默认按右 Alt，也可指定 `Alt_L`。脚本没有 F8 映射，且 `F13` 参数实际发送 F3 的键符号（`0xFFC0`）。使用这两个快捷键时请在空白输入框手动验证。
 
