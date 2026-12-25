@@ -5,6 +5,49 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
+if(WIN32)
+    if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "VoiceType requires x64 MSVC")
+    endif()
+    option(VOICETYPE_FIXTURE "Build only the offline Windows test harness" OFF)
+    if(VOICETYPE_FIXTURE)
+        set(VT_VARIANT fixture)
+        set(VT_CFG -- --cfg voicetype_fixture)
+    else()
+        set(VT_VARIANT release)
+    endif()
+    get_filename_component(VT_BUILD_DIR "${CMAKE_BINARY_DIR}" NAME)
+    if(NOT VT_BUILD_DIR STREQUAL "build-win-${VT_VARIANT}")
+        message(FATAL_ERROR "Use a separate build-win-${VT_VARIANT} directory for this configuration")
+    endif()
+    set(CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo")
+    set(RUST_CORE "${CARGO_TARGET_DIR}/release/voice_type_core.lib")
+    file(GLOB_RECURSE RUST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.rs")
+    add_custom_command(OUTPUT "${RUST_CORE}"
+        COMMAND ${CMAKE_COMMAND} -E env "CARGO_TARGET_DIR=${CARGO_TARGET_DIR}"
+                --unset=CARGO_BUILD_TARGET --unset=RUSTFLAGS --unset=CARGO_ENCODED_RUSTFLAGS
+                cargo rustc --locked --lib --release --crate-type staticlib
+                --manifest-path "${CMAKE_SOURCE_DIR}/Cargo.toml" ${VT_CFG}
+        DEPENDS ${RUST_SOURCES} Cargo.toml Cargo.lock
+        VERBATIM)
+    add_custom_target(voice_type_core DEPENDS "${RUST_CORE}")
+    add_compile_options(/W4 /WX /utf-8)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+    add_library(voicetype-win-backend STATIC windows/session_controller.cpp
+                windows/win_secfile.cpp windows/win_hotkey.cpp windows/win_focus.cpp
+                windows/win_injector.cpp)
+    add_dependencies(voicetype-win-backend voice_type_core)
+    target_link_libraries(voicetype-win-backend PUBLIC "${RUST_CORE}"
+        ws2_32 bcrypt advapi32 userenv ntdll secur32 crypt32 ncrypt iphlpapi ole32
+        oleaut32 propsys winmm user32 gdi32 shell32 uiautomationcore uuid runtimeobject)
+    if(VOICETYPE_FIXTURE)
+        add_executable(check-win-session windows/check_win_session.cpp)
+        target_link_libraries(check-win-session PRIVATE voicetype-win-backend)
+        target_link_options(check-win-session PRIVATE /EXPORT:VT_OFFLINE_FIXTURE,DATA)
+    endif()
+endif()
+
+if(NOT WIN32)
 find_package(ECM 1.0 REQUIRED)
 set(CMAKE_MODULE_PATH "${ECM_MODULE_PATH}")
 find_package(Fcitx5Core REQUIRED)
@@ -49,3 +92,4 @@ endif()
 
 install(TARGETS voicetype DESTINATION "${FCITX_INSTALL_ADDONDIR}")
 install(FILES fcitx5/voicetype.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")
+endif()
