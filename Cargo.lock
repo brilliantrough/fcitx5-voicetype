@@ -327,6 +327,7 @@ dependencies = [
  "cpal",
  "flate2",
  "futures-util",
+ "icu_properties",
  "reqwest",
  "rustls",
  "serde_json",

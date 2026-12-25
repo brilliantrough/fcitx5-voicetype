@@ -5,10 +5,15 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QRegularExpression>
+#include <algorithm>
+#include <cmath>
 
-static bool validRow(const QString &row, QStringList required) {
-  auto parts = row.split(' ');
+static bool validRow(const QString &row, QStringList required,
+                     const QStringList &optional = {}) {
+  auto parts = row.split(' ', Qt::SkipEmptyParts);
   parts.removeOne("grip");
+  for (const auto &opt : optional)
+    parts.removeOne(opt);
   parts.sort();
   required.sort();
   return parts == required;
@@ -37,7 +42,7 @@ std::optional<Skin> Skin::load(const QString &fileName) {
   skin.buttonRadius = obj["buttonRadius"].toInt(-1);
   if (obj["version"].toInt() != 1 || skin.name.isEmpty() ||
       skin.name.size() > 24 || skin.name.contains('\n') ||
-      !validRow(skin.idle, {"mic", "polish"}) ||
+      !validRow(skin.idle, {"mic", "polish"}, {"profile", "settings"}) ||
       !validRow(skin.recording, {"mic", "timer", "wave", "cancel"}) ||
       !validRow(skin.busy, {"mic", "label", "cancel"}) ||
       (skin.glyph != "mic" && skin.glyph != "sound") ||
@@ -67,6 +72,16 @@ std::optional<Skin> Skin::load(const QString &fileName) {
 }
 
 static QFont barFont() { return QFont("Sans Serif", 10, QFont::Medium); }
+static QFont profileFont() { return QFont("Sans Serif", 9, QFont::Medium); }
+
+static QString clippedProfileLabel(const QString &raw, bool polishOn) {
+  QString label = raw.trimmed();
+  if (label.isEmpty())
+    label = polishOn ? QStringLiteral("AI 润色") : QStringLiteral("快捷设置");
+  if (label.size() > 8)
+    label = label.left(7) + QStringLiteral("…");
+  return label;
+}
 
 BarLayout Skin::layout(const BarView &view) const {
   const bool compact = view.mode == "idle" || view.mode == "offline";
@@ -79,13 +94,20 @@ BarLayout Skin::layout(const BarView &view) const {
     box = QRect(x, 0, width + spacing, height);
     x += box.width();
   };
-  for (const auto &item : order.split(' ')) {
+  for (const auto &item : order.split(' ', Qt::SkipEmptyParts)) {
     if (item == "grip")
       add(row.grip, slim() ? 16 : 22);
     if (item == "mic")
       add(row.mic, slim() ? 32 : 40);
     if (item == "polish")
       add(row.polish, slim() ? 28 : 37);
+    if (item == "profile") {
+      const QString label = clippedProfileLabel(view.profileLabel, view.polish);
+      const int textW = QFontMetrics(profileFont()).horizontalAdvance(label);
+      add(row.profile, std::clamp(textW + (slim() ? 27 : 30), 56, 112));
+    }
+    if (item == "settings")
+      add(row.settings, slim() ? 28 : 34);
     if (item == "timer")
       add(row.timer, slim() ? 46 : 50);
     if (item == "wave")
@@ -170,6 +192,46 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
     star(row.polish.center().x() + 6, y - 7, 4);
     p.restore();
   }
+  if (!row.profile.isEmpty()) {
+    const bool dark = background.lightness() < 128;
+    const QRectF pill = QRectF(row.profile).adjusted(2, 4, -2, -4);
+    QColor fill = dark ? QColor(255, 255, 255, 22) : QColor(15, 23, 42, 14);
+    p.setPen(QPen(border, 0.8));
+    p.setBrush(fill);
+    p.drawRoundedRect(pill, pill.height() / 2.0, pill.height() / 2.0);
+
+    const QString label = clippedProfileLabel(view.profileLabel, view.polish);
+    p.setFont(profileFont());
+    p.setPen(view.polish ? text : muted);
+    const QRectF textRect = pill.adjusted(7, 0, -14, 0);
+    const QString drawn = QFontMetrics(profileFont())
+                              .elidedText(label, Qt::ElideRight,
+                                          std::max(1, qRound(textRect.width())));
+    p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, drawn);
+
+    // Subtle dropdown chevron
+    const qreal cx = pill.right() - 8.5;
+    const qreal cy = pill.center().y() + 0.5;
+    p.setPen(QPen(muted, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawLine(QPointF(cx - 2.6, cy - 1.2), QPointF(cx, cy + 1.5));
+    p.drawLine(QPointF(cx, cy + 1.5), QPointF(cx + 2.6, cy - 1.2));
+  }
+  if (!row.settings.isEmpty()) {
+    const qreal scx = row.settings.center().x();
+    const qreal scy = y;
+    scaleIcon(row.settings.center().x(), 0.82);
+    p.setPen(QPen(muted, 1.5, Qt::SolidLine, Qt::RoundCap));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(QPointF(scx, scy), 4.2, 4.2);
+    p.setPen(QPen(muted, 1.9, Qt::SolidLine, Qt::RoundCap));
+    constexpr qreal kPi = 3.14159265358979323846;
+    for (int i = 0; i < 6; ++i) {
+      const qreal a = i * (kPi / 3.0);
+      p.drawLine(QPointF(scx + 5.6 * std::cos(a), scy + 5.6 * std::sin(a)),
+                 QPointF(scx + 7.2 * std::cos(a), scy + 7.2 * std::sin(a)));
+    }
+    p.restore();
+  }
   p.setFont(barFont());
   p.setPen(text);
   if (!row.notice.isEmpty())
@@ -205,27 +267,4 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
     p.drawLine(x - 5, y - 5, x + 5, y + 5);
     p.drawLine(x - 5, y + 5, x + 5, y - 5);
   }
-}
-
-QString Skin::panelStyle() const {
-  const bool dark = background.lightness() < 128;
-  return QStringLiteral(
-             "#card{background:%1;border:1px solid %2;border-radius:14px;}"
-             "QLabel{color:%3;font-size:14px;} "
-             "QLabel#title{color:%4;font-weight:600;}"
-             "QPlainTextEdit,QListWidget{color:%3;background:%5;border:0;"
-             "border-radius:8px;"
-             "padding:8px;font-size:15px;selection-background-color:%4;"
-             "selection-color:%6;}"
-             "QPushButton{color:%3;background:%7;padding:6px "
-             "12px;border-radius:6px;}"
-             "QPushButton:hover,QListWidget::item:hover{background:%8;}"
-             "QPushButton:pressed{background:%4;color:%6;}"
-             "QListWidget::item{padding:7px;border:1px solid "
-             "transparent;border-radius:7px;}"
-             "QListWidget::item:selected{background:%1;color:%4;border-color:%"
-             "4;}")
-      .arg(background.name(), border.name(QColor::HexArgb), text.name(),
-           accent.name(), dark ? "#252b37" : "#eaf0f5", ink.name(),
-           dark ? "#343c49" : "#e2eaf1", dark ? "#495466" : "#d4dfeb");
 }

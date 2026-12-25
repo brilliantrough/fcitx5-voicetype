@@ -7,7 +7,7 @@
   "buttonRadius": 16,
   "glyph": "mic",
   "waveStyle": "lines",
-  "idle": "polish mic",
+  "idle": "settings profile polish mic",
   "recording": "cancel timer wave mic",
   "busy": "cancel label mic",
   "background": "#fcf2fbf5",

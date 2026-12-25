@@ -1,11 +1,15 @@
 //! Personal substitutions run on the local ASR final, never on drafts or audio.
 use crate::polish;
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 #[derive(Default)]
 pub struct Corrections {
-    pub text: String,
+    pub text: Option<String>,
     pub hints: BTreeMap<String, String>,
 }
 
@@ -14,29 +18,46 @@ pub fn load(dir: &Path, raw: &str) -> Option<Corrections> {
     if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let book: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let mut book: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     if book["enabled"] != true {
         return None;
     }
+    let hints: BTreeMap<String, String> = serde_json::from_value(book["words"].take()).ok()?;
     let mut rules = Vec::new();
-    for (wrong, right) in book["words"].as_object()? {
-        let right = right.as_str()?;
-        if ![wrong.as_str(), right].into_iter().all(valid_term) {
+    let mut seen = HashSet::new();
+    for (wrong, right) in &hints {
+        if !valid_term(wrong)
+            || !valid_term(right)
+            || wrong == right
+            || !seen.insert(wrong.to_lowercase())
+        {
             return None;
         }
-        rules.push((wrong.as_str(), right));
+        rules.push((wrong.as_str(), right.as_str()));
     }
     rules.sort_by_key(|(wrong, _)| std::cmp::Reverse(wrong.len()));
-    apply(raw, &rules)
+    Some(Corrections {
+        text: apply(raw, &rules),
+        hints,
+    })
 }
 
 fn valid_term(word: &str) -> bool {
+    use icu_properties::{
+        props::{GeneralCategory, GeneralCategoryGroup as Group},
+        CodePointMapData,
+    };
+    // Match the editor's Unicode letter and number categories (wordbook.h).
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let allowed = Group::Letter.union(Group::Number);
     word.trim() == word
-        && word.chars().any(char::is_alphabetic)
         && word.chars().count() <= 64
         && word
             .chars()
-            .all(|c| c.is_alphanumeric() || " _-.+#".contains(c))
+            .any(|c| Group::Letter.contains(category.get(c)))
+        && word
+            .chars()
+            .all(|c| allowed.contains(category.get(c)) || " _-.+#".contains(c))
 }
 
 fn literal(clause: &str) -> bool {
@@ -101,12 +122,11 @@ fn quote_end(c: char) -> Option<char> {
     }
 }
 
-fn apply(raw: &str, rules: &[(&str, &str)]) -> Option<Corrections> {
+fn apply(raw: &str, rules: &[(&str, &str)]) -> Option<String> {
     if rules.is_empty() {
         return None;
     }
-    let mut result = Corrections::default();
-    result.text.reserve(raw.len());
+    let mut text = String::with_capacity(raw.len());
     let mut quote = None;
     for clause in raw.split_inclusive(['，', '。', '！', '？', '；', ',', ';', '\n']) {
         let skip = literal(clause);
@@ -127,24 +147,16 @@ fn apply(raw: &str, rules: &[(&str, &str)]) -> Option<Corrections> {
                 if let Some(&(wrong, right)) =
                     rules.iter().find(|(wrong, _)| matches(left, rest, wrong))
                 {
-                    result.text.push_str(right);
-                    if &rest[..wrong.len()] != right {
-                        result.hints.insert(wrong.to_owned(), right.to_owned());
-                    }
+                    text.push_str(right);
                     rest = &rest[wrong.len()..];
                     continue;
                 }
             }
-            result.text.push(c);
+            text.push(c);
             rest = &rest[c.len_utf8()..];
         }
     }
-    (result.text != raw
-        && ['不', '没', '勿', '别', '无']
-            .iter()
-            .all(|&c| raw.matches(c).count() == result.text.matches(c).count())
-        && polish::check_constraints(raw, &result.text).is_ok())
-    .then_some(result)
+    (text != raw && polish::same_numbers(raw, &text)).then_some(text)
 }
 
 #[cfg(test)]
@@ -155,18 +167,13 @@ mod tests {
     fn distinguish_apostrophes_examples_and_repeated_terms() {
         let rules = [("蓝图", "Blue"), ("lue", "Blue")];
         let fixed = apply("Don't change 'lue', try 蓝图 and Blue", &rules).unwrap();
-        assert_eq!(fixed.text, "Don't change 'lue', try Blue and Blue");
-        assert_eq!(
-            fixed.hints,
-            BTreeMap::from([("蓝图".into(), "Blue".into())])
-        );
+        assert_eq!(fixed, "Don't change 'lue', try Blue and Blue");
         assert!(apply("把 Blue 识别成 lue，lue 是错的。", &rules).is_none());
-        assert!(apply("未授权", &[("未授权", "已授权")]).is_none());
         assert!(apply("第２版", &[("第２版", "第３版")]).is_none());
     }
 
     #[test]
-    fn only_hint_at_matched_rules_once() {
+    fn replace_repeated_terms_outside_quotes() {
         let rules = [
             ("蓝图云", "Blue"),
             ("蓝图", "plan"),
@@ -174,9 +181,7 @@ mod tests {
             ("私词", "private"),
         ];
         let fixed = apply("蓝图云和蓝图云，LUE 和 lue，‘私词’", &rules).unwrap();
-        assert_eq!(fixed.hints.len(), 2);
-        assert_eq!(fixed.hints["蓝图云"], "Blue");
-        assert_eq!(fixed.hints["lue"], "blue");
+        assert_eq!(fixed, "Blue和Blue，blue 和 blue，‘私词’");
     }
 
     #[test]
@@ -188,10 +193,7 @@ mod tests {
             ("plan", "other"),
         ];
         let corrected = apply("打开蓝图云和蓝图，试试 LUE。", &rules).unwrap();
-        assert_eq!(corrected.text, "打开Blue和plan，试试 blue。");
-        assert_eq!(corrected.hints.len(), 3);
-        assert_eq!(corrected.hints["lue"], "blue");
-        assert!(!corrected.hints.contains_key("plan"));
+        assert_eq!(corrected, "打开Blue和plan，试试 blue。");
         for text in [
             "glue value lue_2 /opt/蓝图/a lue.rs",
             "--lue",
@@ -202,11 +204,11 @@ mod tests {
             assert!(apply(text, &rules).is_none(), "{text}");
         }
         assert_eq!(
-            apply("说的画，画画的画", &[("画", "话")]).unwrap().text,
+            apply("说的画，画画的画", &[("画", "话")]).unwrap(),
             "说的话，画画的画"
         );
-        assert!(apply("我不同意", &[("不同意", "同意")]).is_none());
-        assert!(apply("不要改 128", &[("不要", "请")]).is_none());
+        let fixed = apply("不署到未信", &[("不署", "部署"), ("未信", "微信")]).unwrap();
+        assert_eq!(fixed, "部署到微信");
         assert!(apply("第2版", &[("第2版", "第3版")]).is_none());
     }
 }

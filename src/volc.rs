@@ -1,11 +1,14 @@
 //! 豆包流式语音识别 (VolcEngine streaming ASR, v3 binary protocol) over the
 //! `bigmodel_async` bidirectional endpoint with two-pass recognition.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -42,32 +45,102 @@ pub struct Config {
     pub speech_api_key: String,
     pub hotwords: Vec<String>,
     pub context: String,
+    pub plan_url: Option<String>,
+    pub speech_url: Option<String>,
+    pub resource_v2: Option<String>,
+    pub resource_v1: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Route {
-    pub url: &'static str,
+    pub url: String,
     pub api_key: String,
-    pub resource_id: &'static str,
+    pub resource_id: String,
 }
 
 impl Config {
+    /// Applies optional provider selection and VolcEngine overrides from `asr.json`.
+    /// Non-VolcEngine preset providers fail fast with a clear message instead of opening a socket.
+    pub fn apply_asr_file(&mut self, dir: Option<&Path>) -> Result<()> {
+        let Some(dir) = dir else {
+            return Ok(());
+        };
+        let path = dir.join("asr.json");
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e).context("failed to stat asr.json"),
+        };
+        ensure!(meta.is_file(), "expected regular asr.json");
+        let file = fs::File::open(&path)?;
+        ensure!(
+            file.metadata()?.permissions().mode() & 0o077 == 0,
+            "asr.json requires 0600"
+        );
+        let doc: Value = serde_json::from_reader(file).context("invalid asr.json")?;
+        let provider = doc["provider"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("volcengine");
+        match provider {
+            "volcengine" => {
+                let volc = &doc["volcengine"];
+                for (field, slot, is_url) in [
+                    ("plan_url", &mut self.plan_url, true),
+                    ("speech_url", &mut self.speech_url, true),
+                    ("resource_v2", &mut self.resource_v2, false),
+                    ("resource_v1", &mut self.resource_v1, false),
+                ] {
+                    if let Some(val) = volc[field]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if is_url {
+                            ensure!(
+                                val.starts_with("wss://") || val.starts_with("ws://"),
+                                "VolcEngine {field} must start with ws:// or wss://"
+                            );
+                        }
+                        *slot = Some(val.to_owned());
+                    }
+                }
+                Ok(())
+            }
+            "openai_realtime" => {
+                bail!("已选择语音识别「OpenAI Realtime」（即将接入），请在设置中切回火山引擎")
+            }
+            "iflytek" => {
+                bail!("已选择语音识别「讯飞流式语音」（即将接入），请在设置中切回火山引擎")
+            }
+            "local_onnx" => {
+                bail!("已选择语音识别「本地 ONNX」（即将接入），请在设置中切回火山引擎")
+            }
+            other => bail!("未知的语音识别服务配置：{other}"),
+        }
+    }
+
     /// Gateways to try in order: Ark plan (2.0), then speech console 2.0, then 1.0.
     pub fn routes(&self) -> Vec<Route> {
+        let plan_url = self.plan_url.as_deref().unwrap_or(URL_PLAN);
+        let speech_url = self.speech_url.as_deref().unwrap_or(URL_SPEECH);
+        let res_v2 = self.resource_v2.as_deref().unwrap_or(RESOURCE_V2);
+        let res_v1 = self.resource_v1.as_deref().unwrap_or(RESOURCE_V1);
         let mut out = Vec::new();
         if !self.ark_api_key.is_empty() {
             out.push(Route {
-                url: URL_PLAN,
+                url: plan_url.to_owned(),
                 api_key: self.ark_api_key.clone(),
-                resource_id: RESOURCE_V2,
+                resource_id: res_v2.to_owned(),
             });
         }
         if !self.speech_api_key.is_empty() {
-            for resource_id in [RESOURCE_V2, RESOURCE_V1] {
+            for resource_id in [res_v2, res_v1] {
                 out.push(Route {
-                    url: URL_SPEECH,
+                    url: speech_url.to_owned(),
                     api_key: self.speech_api_key.clone(),
-                    resource_id,
+                    resource_id: resource_id.to_owned(),
                 });
             }
         }
@@ -97,13 +170,13 @@ async fn connect(cfg: &Config) -> Result<Ws> {
         #[cfg(voicetype_fixture)]
         let url = crate::fixture_url("ws", "VT_ASR_PORT")?;
         #[cfg(not(voicetype_fixture))]
-        let url = route.url;
+        let url = route.url.as_str();
         let mut req = url.into_client_request()?;
         let h = req.headers_mut();
         h.insert("X-Api-Key", HeaderValue::from_str(&route.api_key)?);
         h.insert(
             "X-Api-Resource-Id",
-            HeaderValue::from_static(route.resource_id),
+            HeaderValue::from_str(&route.resource_id)?,
         );
         h.insert("X-Api-Connect-Id", HeaderValue::from_str(&id)?);
         h.insert("X-Api-Request-Id", HeaderValue::from_str(&id)?);
@@ -374,12 +447,68 @@ mod tests {
         let r = cfg.routes();
         assert_eq!(r.len(), 3);
         assert_eq!(
-            (r[0].url, r[0].api_key.as_str(), r[0].resource_id),
+            (
+                r[0].url.as_str(),
+                r[0].api_key.as_str(),
+                r[0].resource_id.as_str()
+            ),
             (URL_PLAN, "ark", RESOURCE_V2)
         );
-        assert_eq!((r[1].url, r[1].resource_id), (URL_SPEECH, RESOURCE_V2));
-        assert_eq!((r[2].url, r[2].resource_id), (URL_SPEECH, RESOURCE_V1));
+        assert_eq!(
+            (r[1].url.as_str(), r[1].resource_id.as_str()),
+            (URL_SPEECH, RESOURCE_V2)
+        );
+        assert_eq!(
+            (r[2].url.as_str(), r[2].resource_id.as_str()),
+            (URL_SPEECH, RESOURCE_V1)
+        );
         assert!(Config::default().routes().is_empty());
+    }
+
+    #[test]
+    fn asr_file_applies_volc_overrides_and_blocks_planned_providers() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("asr.json");
+
+        // Missing file -> defaults stay intact
+        let mut cfg = Config {
+            ark_api_key: "ark".into(),
+            ..Default::default()
+        };
+        cfg.apply_asr_file(Some(&dir)).unwrap();
+        assert_eq!(cfg.routes()[0].url, URL_PLAN);
+
+        // VolcEngine overrides with 0600 permissions
+        fs::write(
+            &file,
+            json!({
+                "provider": "volcengine",
+                "volcengine": {
+                    "plan_url": "wss://custom.example/plan",
+                    "resource_v2": "custom.v2"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        cfg.apply_asr_file(Some(&dir)).unwrap();
+        assert_eq!(cfg.routes()[0].url, "wss://custom.example/plan");
+        assert_eq!(cfg.routes()[0].resource_id, "custom.v2");
+
+        // Planned providers report clear errors
+        for (provider, label) in [
+            ("openai_realtime", "OpenAI Realtime"),
+            ("iflytek", "讯飞"),
+            ("local_onnx", "本地 ONNX"),
+        ] {
+            fs::write(&file, json!({"provider": provider}).to_string()).unwrap();
+            let err = cfg.apply_asr_file(Some(&dir)).unwrap_err().to_string();
+            assert!(err.contains(label), "{provider}: {err}");
+        }
+
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

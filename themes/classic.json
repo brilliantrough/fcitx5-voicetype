@@ -7,7 +7,7 @@
   "buttonRadius": 16,
   "glyph": "mic",
   "waveStyle": "lines",
-  "idle": "grip mic polish",
+  "idle": "grip mic polish profile settings",
   "recording": "grip mic timer wave cancel",
   "busy": "grip mic label cancel",
   "background": "#f21b1f29",

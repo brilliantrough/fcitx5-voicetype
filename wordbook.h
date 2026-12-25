@@ -149,8 +149,9 @@ public:
     layout->addWidget(&table);
     feedback.setWordWrap(true);
     feedback.setText(
-        "双击可修改，保存后下次听写生效。开启 AI 润色时会发送识别原文、热词"
-        "和本次命中的词对，不发送未命中的词条。");
+        "双击可修改，保存后下次听写生效。AI "
+        "润色会将识别原文和热词发给方舟文本模型。"
+        "启用本地纠错后，每次润色还会发送全部词对，包括本次未用到的词。");
     layout->addWidget(&feedback);
     auto *buttons = new QDialogButtonBox;
     auto *saveButton = buttons->addButton("保存", QDialogButtonBox::AcceptRole);

@@ -7,7 +7,7 @@
   "buttonRadius": 10,
   "glyph": "sound",
   "waveStyle": "dots",
-  "idle": "mic polish grip",
+  "idle": "mic polish profile settings grip",
   "recording": "mic wave timer cancel",
   "busy": "mic label cancel",
   "background": "#fcffffff",

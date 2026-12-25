@@ -6,21 +6,27 @@
 #include <algorithm>
 
 static QIcon preview(const Skin &skin, qreal ratio) {
-  QPixmap pixmap(QSize(362, 56) * ratio);
+  QPixmap pixmap(QSize(396, 56) * ratio);
   pixmap.setDevicePixelRatio(ratio);
   pixmap.fill(Qt::transparent);
   QPainter painter(&pixmap);
   BarView view;
   view.mode = "idle";
   view.polish = true;
+  view.profileLabel = QStringLiteral("火山方舟");
+  painter.save();
   painter.translate(0, (56 - skin.height) / 2.0);
-  skin.paint(painter, skin.layout(view), view);
+  const auto idleRow = skin.layout(view);
+  const qreal idleScale = std::min(1.0, 178.0 / std::max(1, idleRow.size.width()));
+  painter.scale(idleScale, idleScale);
+  skin.paint(painter, idleRow, view);
+  painter.restore();
   view.mode = "recording";
   view.seconds = 12;
   view.peaks = {0, 3, 8, 5, 2, 6, 10, 7, 4, 6, 3, 1, 4, 0};
-  painter.translate(126, 0);
+  painter.translate(188, (56 - skin.height) / 2.0);
   const auto row = skin.layout(view);
-  const qreal scale = std::min(1.0, 236.0 / row.size.width());
+  const qreal scale = std::min(1.0, 204.0 / std::max(1, row.size.width()));
   painter.scale(scale, scale);
   skin.paint(painter, row, view);
   painter.end();
@@ -44,7 +50,7 @@ SkinPicker::SkinPicker(QSettings &settings, const QString &directory)
   layout->addLayout(header);
   list.setAccessibleName("选择皮肤，预览待机和录音状态");
   list.setFocusPolicy(Qt::NoFocus);
-  list.setIconSize({362, 56});
+  list.setIconSize({396, 56});
   list.setSpacing(2);
   layout->addWidget(&list);
   hint.setTextFormat(Qt::PlainText);

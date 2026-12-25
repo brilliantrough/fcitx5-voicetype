@@ -96,7 +96,7 @@ pub unsafe extern "C" fn vt_session_start(
     user: *mut c_void,
 ) -> *mut VtSession {
     let c = &*cfg;
-    let cfg = volc::Config {
+    let mut cfg = volc::Config {
         ark_api_key: cstr(c.ark_api_key),
         speech_api_key: cstr(c.speech_api_key),
         hotwords: cstr(c.hotwords)
@@ -106,6 +106,7 @@ pub unsafe extern "C" fn vt_session_start(
             .map(str::to_string)
             .collect(),
         context: cstr(c.context),
+        ..Default::default()
     };
     let buffer = (*c.mic).buffer.clone();
     let audio = buffer.lock().unwrap().begin(std::time::Instant::now());
@@ -135,6 +136,7 @@ pub unsafe extern "C" fn vt_session_start(
                         _ = cancelled => Ok(()),
                         result = async {
                             let dir = polish::dir();
+                            cfg.apply_asr_file(dir.as_deref())?;
                             let enabled = dir.as_ref().is_some_and(|d| d.join("polish.enabled").is_file());
                             let raw = volc::run(&cfg, audio_rx, |ev| match ev {
                                 volc::Event::Level(peak) => emit(VT_LEVEL_BASE + peak, ""),
@@ -179,21 +181,19 @@ async fn deliver(
         emit(VT_EVENT_FINAL, raw);
         return;
     }
-    let correction = dir.and_then(|d| corrections::load(d, raw));
-    let fallback = match &correction {
-        Some(c) => {
-            emit(VT_EVENT_ORIGINAL, raw);
-            c.text.as_str()
-        }
-        None => raw,
-    };
+    let correction = dir
+        .and_then(|d| corrections::load(d, raw))
+        .unwrap_or_default();
+    let fallback = correction.text.as_deref().unwrap_or(raw);
+    if correction.text.is_some() {
+        emit(VT_EVENT_ORIGINAL, raw);
+    }
     if !polish_enabled {
         emit(VT_EVENT_FINAL, fallback);
         return;
     }
     emit(VT_EVENT_POLISHING, fallback);
-    let hints = correction.map(|c| c.hints).unwrap_or_default();
-    match polish::edit(raw, hotwords, &hints).await {
+    match polish::edit(raw, hotwords, &correction.hints).await {
         Ok(edited) => emit(VT_EVENT_FINAL, &edited),
         Err(error) => emit(VT_EVENT_FALLBACK, polish::reason(&error)),
     }

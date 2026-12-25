@@ -5,7 +5,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt', 'Cargo.toml',
-           'Cargo.lock', 'bar.cpp', 'barposition.h', 'wordbook.h', 'fcitx5/voicetype.conf',
+           'Cargo.lock', 'bar.cpp', 'barposition.h', 'wordbook.h', 'settingsdialog.h',
+           'settingsdialog.cpp', 'fcitx5/voicetype.conf',
            'skin.cpp', 'skin.h', 'skinpicker.cpp', 'skinpicker.h', 'scripts/check-skins.cpp',
            'themes/classic.json', 'themes/jade.json', 'themes/mist.json',
            'scripts/check', 'scripts/check-input', 'scripts/check-input.py',
@@ -36,7 +37,7 @@ def check():
         if stage == '0' and mode in ('100644', '100755'):
             indexed.add(name)
         path = Path(name)
-        if (path.name in {'ark.json', 'corrections.json', 'polish.enabled', '.env'}
+        if (path.name in {'ark.json', 'asr.json', 'corrections.json', 'polish.enabled', '.env'}
                 or path.suffix.lower() in {'.wav', '.pcm', '.voicetype'}
                 or path.parts[-2:] == ('conf', 'voicetype.conf')):
             raise SystemExit(f'请从 Git 索引移除个人配置或录音，保留本地文件：{name}')

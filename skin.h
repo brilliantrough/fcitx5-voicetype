@@ -12,6 +12,7 @@ class QPainter;
 struct BarView {
   QString mode = "offline";
   QString notice;
+  QString profileLabel;
   bool polish = false;
   int seconds = 0;
   std::array<int, 14> peaks{};
@@ -19,7 +20,7 @@ struct BarView {
 
 struct BarLayout {
   QSize size;
-  QRect grip, mic, polish, timer, wave, label, cancel, notice;
+  QRect grip, mic, polish, profile, settings, timer, wave, label, cancel, notice;
 };
 
 struct Skin {
@@ -31,5 +32,4 @@ struct Skin {
   bool slim() const { return height < 38; }
   BarLayout layout(const BarView &view) const;
   void paint(QPainter &p, const BarLayout &row, const BarView &view) const;
-  QString panelStyle() const;
 };
