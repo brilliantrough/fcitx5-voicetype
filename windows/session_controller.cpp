@@ -93,7 +93,7 @@ void SessionController::toggle() {
 }
 
 void SessionController::action(Action action, uint32_t epoch, uintptr_t hwnd) {
-  if (action == Action::Press && !session_) {
+  if (action == Action::Press && !session_ && mode_ == HookMode::Idle) {
     auto target = host_.focus();
     if (target.error.empty() && (target.epoch != epoch || target.hwnd != hwnd))
       return reject("触发后焦点已变化");
@@ -129,16 +129,35 @@ void SessionController::commit(std::string text, std::string reason) {
     raw = std::move(original_);
   }
   const auto target = target_;
-  stop();
-  if (text.empty())
+  if (session_) {
+    vt_session_free(session_);
+    session_ = nullptr;
+  }
+  partial_.clear();
+  original_.clear();
+  if (text.empty()) {
+    change(HookMode::Idle);
     return;
-  const auto current = host_.focus();
-  if (auto error = refusal(current); !error.empty())
-    return host_.error(error);
-  if (current != target)
-    return host_.error("提交前焦点已变化");
-  if (auto error = host_.injectText(target, text); !error.empty())
-    return host_.error(error);
+  }
+  // Keep Enter interception and Esc cancellation armed until delivery returns,
+  // then disarm to Idle before reporting error/delivered so UI notices stay visible.
+  std::string deliveryError;
+  {
+    change(HookMode::Finishing);
+    struct Disarm {
+      SessionController *self;
+      ~Disarm() { self->change(HookMode::Idle); }
+    } disarm{this};
+    const auto current = host_.focus();
+    if (auto error = refusal(current); !error.empty())
+      deliveryError = std::move(error);
+    else if (current != target)
+      deliveryError = "提交前焦点已变化";
+    else
+      deliveryError = host_.injectText(target, text);
+  }
+  if (!deliveryError.empty())
+    return host_.error(deliveryError);
   host_.delivered(raw, text, reason, polish ? static_cast<uint64_t>(ms) : 0);
 }
 

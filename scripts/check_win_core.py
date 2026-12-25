@@ -14,7 +14,8 @@ from threading import Thread
 from websockets.sync.server import serve
 
 RAW = '打开蓝图，再打开蓝图'
-CASES = ['raw', 'edited', 'skip', 'cancel', 'timeout', 'lost', 'password', 'uipi', 'changed']
+CASES = ['raw', 'edited', 'skip', 'cancel', 'timeout', 'lost', 'password', 'uipi', 'changed', 'commit_arm']
+POLISH_CASES = [c for c in CASES if c not in ('raw', 'commit_arm')]
 
 
 def require(condition, message):
@@ -88,7 +89,7 @@ def run(exe, root):
             http.shutdown()
 
     require(len(calls) == len(CASES), f'unexpected ASR count: {len(calls)}')
-    require(len(posts) == len(CASES) - 1, f'unexpected polish count: {len(posts)}')
+    require(len(posts) == len(POLISH_CASES), f'unexpected polish count: {len(posts)}')
     for case, (headers, request, last) in zip(CASES, calls, strict=True):
         payload = json.loads(gzip.decompress(request[12:]))
         context = json.loads(payload['request']['corpus']['context'])
@@ -97,7 +98,7 @@ def run(exe, root):
                             'context_data': [{'text': 'single-context'}]}, 'ASR context')
         for private in ('蓝图', 'Blue', '未命中', 'private-term', 'single-polish'):
             require(private not in str((headers, payload)), 'private data in ASR')
-    for case, (headers, request) in zip(CASES[1:], posts, strict=True):
+    for case, (headers, request) in zip(POLISH_CASES, posts, strict=True):
         require(headers['authorization'] == 'Bearer single-polish' and request['model'] == case,
                 'polish route')
         system, user = request['messages']

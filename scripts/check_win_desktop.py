@@ -248,6 +248,27 @@ def get_clipboard_text():
     raise RuntimeError('OpenClipboard failed')
 
 
+def snapshot_plain_clipboard():
+    """Return (is_plain_only, text) without clobbering images/rich formats."""
+    user32 = ctypes.windll.user32
+    PLAIN_FORMATS = {1, 7, 13, 16}  # CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE
+    for _ in range(20):
+        if user32.OpenClipboard(0):
+            try:
+                fid = 0
+                while True:
+                    fid = user32.EnumClipboardFormats(fid)
+                    if not fid:
+                        break
+                    if fid not in PLAIN_FORMATS:
+                        return False, ''
+            finally:
+                user32.CloseClipboard()
+            return True, get_clipboard_text()
+        time.sleep(0.05)
+    raise RuntimeError('snapshot_plain_clipboard failed')
+
+
 def set_clipboard_text(text, owner_hwnd):
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
@@ -483,31 +504,40 @@ def main():
                 print('PASS T3: same-window control switch and cross-window focus loss discard delayed polish')
 
                 # T4: Clipboard Safe-Paste mode (delivery + clipboard restoration)
+                # Refuse to overwrite non-plain-text user clipboard; restore only if still owned by us.
+                plain_ok, saved_user_clip = snapshot_plain_clipboard()
+                require(plain_ok, 'refusing T4: user clipboard currently holds non-text formats')
                 polish_delay[0] = 0.0
                 write_private_config(root, base_cfg('clipboard', False))
                 pipe_request({'cmd': 'reload'})
-                set_clipboard_text('ORIGINAL_USER_CLIP_2026', win_app.win_a)
-                win_app.set_text(win_app.edit_1, '')
-                win_app.focus_control(win_app.win_a, win_app.edit_1)
-                pipe_request({'cmd': 'press'})
-                wait_for(lambda: pipe_request({'cmd': 'status'})['mode'] == 'recording', desc='T4 recording')
-                pipe_request({'cmd': 'finish'})
-                deadline = time.monotonic() + 5.0
-                st4 = {}
-                while time.monotonic() < deadline:
-                    st4 = pipe_request({'cmd': 'status'})
-                    if st4['deliveries'] == 2 or (st4['mode'] == 'idle' and st4.get('error')):
-                        break
-                    time.sleep(0.05)
-                require(st4.get('deliveries') == 2, f'clipboard delivery 2 failed: status={ascii(st4)}')
-                wait_for(lambda: win_app.get_text(win_app.edit_1) == SAMPLE_TEXT, timeout=2.0,
-                         desc='clipboard message queue drain')
-                got_clip = win_app.get_text(win_app.edit_1)
-                require(got_clip == SAMPLE_TEXT,
-                        f'Clipboard mode readback mismatch: got={ascii(got_clip)}')
-                wait_for(lambda: get_clipboard_text() == 'ORIGINAL_USER_CLIP_2026', timeout=3.0,
-                         desc='clipboard restore')
-                print('PASS T4: clipboard safe-paste delivered exact text and restored original clipboard')
+                t4_seq = 0
+                try:
+                    set_clipboard_text('ORIGINAL_USER_CLIP_2026', win_app.win_a)
+                    win_app.set_text(win_app.edit_1, '')
+                    win_app.focus_control(win_app.win_a, win_app.edit_1)
+                    pipe_request({'cmd': 'press'})
+                    wait_for(lambda: pipe_request({'cmd': 'status'})['mode'] == 'recording', desc='T4 recording')
+                    pipe_request({'cmd': 'finish'})
+                    deadline = time.monotonic() + 5.0
+                    st4 = {}
+                    while time.monotonic() < deadline:
+                        st4 = pipe_request({'cmd': 'status'})
+                        if st4['deliveries'] == 2 or (st4['mode'] == 'idle' and st4.get('error')):
+                            break
+                        time.sleep(0.05)
+                    require(st4.get('deliveries') == 2, f'clipboard delivery 2 failed: status={ascii(st4)}')
+                    wait_for(lambda: win_app.get_text(win_app.edit_1) == SAMPLE_TEXT, timeout=2.0,
+                             desc='clipboard message queue drain')
+                    got_clip = win_app.get_text(win_app.edit_1)
+                    require(got_clip == SAMPLE_TEXT,
+                            f'Clipboard mode readback mismatch: got={ascii(got_clip)}')
+                    wait_for(lambda: get_clipboard_text() == 'ORIGINAL_USER_CLIP_2026', timeout=3.0,
+                             desc='clipboard restore')
+                    t4_seq = user32.GetClipboardSequenceNumber()
+                    print('PASS T4: clipboard safe-paste delivered exact text and restored original clipboard')
+                finally:
+                    if t4_seq and user32.GetClipboardSequenceNumber() == t4_seq:
+                        set_clipboard_text(saved_user_clip, win_app.win_a)
 
                 pipe_request({'cmd': 'quit'})
                 proc.wait(timeout=5)

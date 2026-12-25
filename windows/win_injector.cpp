@@ -132,8 +132,10 @@ std::string
     return restore() ? "安全粘贴写入失败" : "剪贴板恢复失败";
   if (!api.close())
     return "无法关闭剪贴板";
-  // Windows 11 bumps the clipboard sequence number when CloseClipboard commits
-  // synthesized formats, so capture it after closing before pasting.
+  // Verify ownership after CloseClipboard() before adopting the post-close
+  // sequence number so a concurrent copy is never pasted or overwritten.
+  if (api.owner() != owner)
+    return "剪贴板已变化，取消粘贴";
   const DWORD sequence = api.sequence();
   if (!sequence)
     return "剪贴板序号不可用";
@@ -145,7 +147,7 @@ std::string
       return "剪贴板被占用，无法恢复";
     Sleep(10);
   }
-  if (api.sequence() != sequence) {
+  if (api.owner() != owner || api.sequence() != sequence) {
     api.close(); // retain concurrent user copy
     return error;
   }
@@ -192,7 +194,8 @@ std::string WinTextInjector::inject(HWND owner, const WinFocusMonitor &focus,
       return "目标输入框已变化或不安全";
     if (modifiersDown())
       return "修饰键仍按住，已取消输入";
-    if (clipboard && GetClipboardSequenceNumber() != sequence)
+    if (clipboard &&
+        (GetClipboardOwner() != owner || GetClipboardSequenceNumber() != sequence))
       return "剪贴板已变化，取消粘贴";
     const auto count = static_cast<UINT>(keys.size());
     if (SendInput(count, keys.data(), sizeof(INPUT)) != count)

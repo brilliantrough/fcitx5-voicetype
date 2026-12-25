@@ -61,7 +61,7 @@ void configure(const std::string &name) {
     "asr":{"volcengine":{"speech_api_key":"single-speech-)" +
       name + R"("}},
     "polish":{"enabled":)" +
-      (name == "raw" ? "false" : "true") + R"(,"active_profile":"test",
+      (name == "raw" || name == "commit_arm" ? "false" : "true") + R"(,"active_profile":"test",
       "profiles":[{"id":"test","api_key":"single-polish","timeout_base_sec":3,"model":")" +
       name + R"("}]},
     "corrections":{"enabled":true,"words":{"蓝图":"Blue","未命中":"private-term"}}})";
@@ -136,6 +136,7 @@ void testKeys() {
 struct Host final : IWinPlatform {
   Target target{1, {11, 22}, 1, false, false, {}};
   bool switchOnRecheck = false;
+  std::function<void()> onFocus;
   std::string failure, draft, result, reason;
   int injections = 0, deliveries = 0;
   uint64_t generation = 0;
@@ -144,6 +145,8 @@ struct Host final : IWinPlatform {
   std::mutex lock;
   std::condition_variable cv;
   Target focus() override {
+    if (onFocus)
+      onFocus();
     auto frozen = target;
     if (switchOnRecheck)
       ++target.epoch;
@@ -151,8 +154,8 @@ struct Host final : IWinPlatform {
   }
   std::string injectText(const Target &frozen,
                          const std::string &text) override {
-    require(hookMode.load() == HookMode::Idle && target == frozen,
-            "must stop before injecting");
+    require(hookMode.load() == HookMode::Finishing && target == frozen,
+            "must keep hook armed until delivery completes");
     ++injections;
     result = text;
     return {};
@@ -304,6 +307,41 @@ void sessions() {
     }
     std::cout << "PASS: " << name << '\n';
   }
+  // Verify hook stays armed (Enter swallowed, Esc cancels) during commit()'s final focus check.
+  {
+    host.target = {1, {11, 22}, host.target.epoch, false, false, {}};
+    host.failure.clear();
+    host.draft.clear();
+    const int before = host.injections;
+    int focusCalls = 0;
+    bool enterConsumed = false, escCanceled = false;
+    host.onFocus = [&] {
+      if (++focusCalls == 3) {
+        require(host.hookMode.load() == HookMode::Finishing,
+                "commit focus check disarmed hook too early");
+        enterConsumed = keys.processKeyEvent({13, 0, 10, false}, {}, host.hookMode).consume;
+        keys.processKeyEvent({13, 0, 11, true}, {}, host.hookMode);
+        auto esc = keys.processKeyEvent({27, 0, 12, false}, {}, host.hookMode);
+        keys.processKeyEvent({27, 0, 13, true}, {}, host.hookMode);
+        escCanceled = esc.consume && esc.action == Action::Cancel;
+        if (escCanceled)
+          ++host.target.epoch;
+      }
+    };
+    configure("commit_arm");
+    require(controller.reload("", false), "commit-arm reload");
+    require(key(0x77, false, 1), "commit-arm press");
+    host.pump(controller);
+    require(host.draft == "draft", "commit-arm draft");
+    require(key(0x77, true, 305), "commit-arm hold release");
+    while (controller.mode() != HookMode::Idle)
+      host.pump(controller);
+    host.onFocus = nullptr;
+    require(enterConsumed && escCanceled && host.injections == before &&
+                controller.mode() == HookMode::Idle,
+            "commit-arm regression failed");
+    std::cout << "PASS: commit-arm Enter/Esc guard\n";
+  }
 }
 
 #ifdef _WIN32
@@ -312,11 +350,27 @@ std::map<UINT, HANDLE> data;
 DWORD sequence = 1;
 UINT denied = 0;
 bool dirty = false;
-BOOL WINAPI open(HWND) { return TRUE; }
+bool hijackOnClose = false;
+HWND currentOwner = nullptr;
+HWND openedBy = nullptr;
+BOOL WINAPI open(HWND owner) {
+  openedBy = owner;
+  return TRUE;
+}
 BOOL WINAPI close() {
   if (dirty) {
     ++sequence;
     dirty = false;
+  }
+  if (hijackOnClose) {
+    hijackOnClose = false;
+    currentOwner = reinterpret_cast<HWND>(static_cast<uintptr_t>(2));
+    ++sequence;
+    for (const auto &entry : data)
+      if (entry.second)
+        GlobalFree(static_cast<HGLOBAL>(entry.second));
+    data.clear();
+    data[CF_OEMTEXT] = GlobalAlloc(GHND, 8);
   }
   return TRUE;
 }
@@ -329,6 +383,7 @@ HANDLE WINAPI get(UINT id) { return data.at(id); }
 BOOL WINAPI empty() {
   ++sequence;
   dirty = true;
+  currentOwner = openedBy;
   for (const auto &entry : data)
     if (entry.second)
       GlobalFree(static_cast<HGLOBAL>(entry.second));
@@ -344,11 +399,12 @@ HANDLE WINAPI set(UINT id, HANDLE handle) {
   return handle;
 }
 DWORD WINAPI number() { return sequence; }
+HWND WINAPI owner() { return currentOwner; }
 } // namespace mock
 
 void clipboard() {
-  const ClipboardApi api{mock::open,  mock::close, mock::next,  mock::get,
-                         mock::empty, mock::set,   mock::number};
+  const ClipboardApi api{mock::open,  mock::close, mock::next,   mock::get,
+                         mock::empty, mock::set,   mock::number, mock::owner};
   const auto owner = reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
   const auto text =
       WinTextInjector::unicode("测试VoiceType🚀128（括号）\r\n\t");
@@ -371,6 +427,7 @@ void clipboard() {
   require(!WinTextInjector::paste(owner, text, send, api).empty() &&
               mock::sequence == 1 && !sends,
           "delayed rendering must not empty clipboard");
+  mock::open(owner);
   mock::empty();
   mock::set(CF_TEXT, GlobalAlloc(GHND, 8));
   mock::set(CF_LOCALE, GlobalAlloc(GHND, 4));
@@ -385,6 +442,7 @@ void clipboard() {
           "all formats restored");
   auto concurrent = [&](DWORD sequence) {
     auto result = send(sequence);
+    mock::open(reinterpret_cast<HWND>(static_cast<uintptr_t>(2)));
     mock::empty();
     mock::set(CF_OEMTEXT, GlobalAlloc(GHND, 8));
     return result;
@@ -392,6 +450,14 @@ void clipboard() {
   require(WinTextInjector::paste(owner, text, concurrent, api).empty() &&
               mock::data.contains(CF_OEMTEXT),
           "concurrent clipboard overwritten");
+  mock::open(owner);
+  mock::empty();
+  mock::set(CF_TEXT, GlobalAlloc(GHND, 8));
+  mock::hijackOnClose = true;
+  const int beforeHijack = sends;
+  require(!WinTextInjector::paste(owner, text, send, api).empty() &&
+              sends == beforeHijack && mock::data.contains(CF_OEMTEXT),
+          "post-close concurrent takeover must abort without pasting or overwriting");
   mock::empty();
 }
 #endif

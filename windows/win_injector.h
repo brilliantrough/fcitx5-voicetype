@@ -14,6 +14,7 @@ struct ClipboardApi {
   decltype(&EmptyClipboard) empty = EmptyClipboard;
   decltype(&SetClipboardData) set = SetClipboardData;
   decltype(&GetClipboardSequenceNumber) sequence = GetClipboardSequenceNumber;
+  decltype(&GetClipboardOwner) owner = GetClipboardOwner;
 };
 
 class WinTextInjector {

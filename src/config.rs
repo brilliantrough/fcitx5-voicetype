@@ -38,7 +38,12 @@ fn not_link(meta: &fs::Metadata) -> bool {
     !meta.is_symlink()
 }
 
+#[cfg(unix)]
 pub fn read_secure_json(path: &Path) -> Result<Value> {
+    read_secure_json_mode(path, false)
+}
+
+fn read_secure_json_mode(path: &Path, strict_unified: bool) -> Result<Value> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
         not_link(&meta) && meta.is_file(),
@@ -66,13 +71,18 @@ pub fn read_secure_json(path: &Path) -> Result<Value> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        ensure!(
-            opened.permissions().mode() & 0o077 == 0,
-            "config file requires 0600"
-        );
+        let mode = opened.permissions().mode();
+        if strict_unified {
+            ensure!(mode & 0o777 == 0o600, "config.json requires 0600");
+        } else {
+            ensure!(mode & 0o077 == 0, "config file requires 0600");
+        }
     }
     #[cfg(windows)]
-    security::check_dacl(path)?;
+    {
+        let _ = strict_unified;
+        security::check_dacl(path)?;
+    }
     Ok(serde_json::from_reader(file)?)
 }
 
@@ -90,6 +100,14 @@ impl Source {
         #[cfg(windows)]
         let parent = dir.as_ref().context("missing LOCALAPPDATA")?;
         let path = parent.join("config.json");
+        #[cfg(windows)]
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty() || ancestor.parent().is_none() {
+                continue;
+            }
+            let m = fs::symlink_metadata(ancestor).context("cannot inspect config.json")?;
+            ensure!(not_link(&m), "config.json path must not be a link");
+        }
         for entry in [path.parent().unwrap(), path.as_path()] {
             match fs::symlink_metadata(entry) {
                 Ok(m) => ensure!(not_link(&m), "config.json path must not be a link"),
@@ -98,7 +116,9 @@ impl Source {
                 Err(e) => return Err(e).context("cannot inspect config.json"),
             }
         }
-        Self::parse(read_secure_json(&path).context("invalid config.json")?)
+        #[cfg(windows)]
+        security::check_dacl(parent)?;
+        Self::parse(read_secure_json_mode(&path, true).context("invalid config.json")?)
     }
 
     fn parse(doc: Value) -> Result<Self> {
@@ -333,7 +353,7 @@ mod security {
         fn GetAce(acl: Ptr, index: u32, ace: *mut Ptr) -> i32;
         fn IsValidAcl(acl: Ptr) -> i32;
         fn EqualSid(left: Ptr, right: Ptr) -> i32;
-        fn IsWellKnownSid(sid: Ptr, kind: u32) -> i32;
+        fn GetSecurityDescriptorControl(sd: Ptr, control: *mut u16, revision: *mut u32) -> i32;
     }
     struct Descriptor(Ptr);
     impl Drop for Descriptor {
@@ -345,6 +365,9 @@ mod security {
     }
 
     pub(super) fn check_dacl(path: &Path) -> Result<()> {
+        const OWNER_AND_DACL: u32 = 1 | 4;
+        const SE_DACL_PROTECTED: u16 = 0x1000;
+        const FILE_ALL_ACCESS: u32 = 0x001f_01ff;
         let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         unsafe {
             let mut token = null_mut();
@@ -366,14 +389,15 @@ mod security {
                 ) != 0,
                 "TokenUser failed"
             );
+            let mut owner_sid = null_mut();
             let mut acl = null_mut();
             let mut sd = Descriptor(null_mut());
             ensure!(
                 GetNamedSecurityInfoW(
                     name.as_ptr(),
                     1,
-                    4,
-                    null_mut(),
+                    OWNER_AND_DACL,
+                    &mut owner_sid,
                     null_mut(),
                     &mut acl,
                     null_mut(),
@@ -381,31 +405,33 @@ mod security {
                 ) == 0,
                 "cannot read config.json DACL"
             );
+            let mut control = 0u16;
+            let mut revision = 0u32;
             ensure!(
-                !acl.is_null() && IsValidAcl(acl) != 0,
-                "missing config.json DACL"
+                !owner_sid.is_null()
+                    && EqualSid(owner_sid, user[0] as Ptr) != 0
+                    && !acl.is_null()
+                    && IsValidAcl(acl) != 0
+                    && GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) != 0
+                    && (control & SE_DACL_PROTECTED) != 0,
+                "unsafe config.json DACL"
             );
-            // ACL.AceCount is a WORD at offset 4. Only accept plain ACCESS_ALLOWED_ACE.
+            // ACL.AceCount is a WORD at offset 4. Match win_secfile: single owner ACE only.
             let count = *acl.cast::<u16>().add(2);
-            let mut owner = false;
-            for i in 0..u32::from(count) {
-                let mut ace = null_mut();
-                ensure!(
-                    GetAce(acl, i, &mut ace) != 0 && *ace.cast::<u8>() == 0,
-                    "unsupported config.json ACE"
-                );
-                let sid = ace.byte_add(8);
-                if EqualSid(sid, user[0] as Ptr) != 0 {
-                    owner = true;
-                } else {
-                    const WIN_LOCAL_SYSTEM_SID: u32 = 22;
-                    ensure!(
-                        IsWellKnownSid(sid, WIN_LOCAL_SYSTEM_SID) != 0,
-                        "unsafe config.json DACL"
-                    );
-                }
-            }
-            ensure!(owner, "missing current user in config.json DACL");
+            ensure!(count == 1, "unsafe config.json DACL");
+            let mut ace = null_mut();
+            ensure!(GetAce(acl, 0, &mut ace) != 0, "unsupported config.json ACE");
+            let ace_type = *ace.cast::<u8>();
+            let ace_flags = *ace.cast::<u8>().add(1);
+            let mask = *ace.cast::<u32>().add(1);
+            let sid = ace.byte_add(8);
+            ensure!(
+                ace_type == 0
+                    && ace_flags == 0
+                    && mask == FILE_ALL_ACCESS
+                    && EqualSid(sid, user[0] as Ptr) != 0,
+                "unsafe config.json DACL"
+            );
         }
         Ok(())
     }
@@ -493,8 +519,12 @@ mod tests {
         assert!(!single.polish_enabled() && single.polish().is_err());
         assert!(single.corrections("旧").hints.is_empty());
         let file = dir.join("config.json");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(load().is_err());
+        for mode in [0o644, 0o700, 0o400] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(load().is_err());
+        }
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(load().is_ok());
         for data in ["{", r#"{"schema_version":2}"#] {
             write("config.json", data);
             assert!(load().is_err());
@@ -525,16 +555,19 @@ mod tests {
             .unwrap();
         let sid = String::from_utf8_lossy(&who.stdout);
         let sid = sid.trim().rsplit(',').next().unwrap().trim_matches('"');
-        let acl = |args: &[&str]| {
+        let acl = |target: &Path, args: &[&str]| {
             assert!(Command::new("icacls")
-                .arg(&file)
+                .arg(target)
                 .args(args)
                 .output()
                 .unwrap()
                 .status
                 .success())
         };
-        acl(&["/inheritance:r", "/grant:r", &format!("*{sid}:F")]);
+        acl(&dir, &["/setowner", &format!("*{sid}")]);
+        acl(&dir, &["/inheritance:r", "/grant:r", &format!("*{sid}:F")]);
+        acl(&file, &["/setowner", &format!("*{sid}")]);
+        acl(&file, &["/inheritance:r", "/grant:r", &format!("*{sid}:F")]);
         assert!(load().is_ok());
         let link = dir.with_extension("link");
         assert!(Command::new("cmd")
@@ -547,7 +580,11 @@ mod tests {
             .success());
         assert!(Source::at(Some(link.clone())).is_err());
         fs::remove_dir(link).unwrap();
-        acl(&["/grant", "*S-1-1-0:R"]);
+        acl(&file, &["/grant", "*S-1-5-18:F"]);
+        assert!(load().is_err());
+        acl(&file, &["/remove:g", "*S-1-5-18"]);
+        assert!(load().is_ok());
+        acl(&file, &["/grant", "*S-1-1-0:R"]);
         assert!(load().is_err());
         fs::remove_dir_all(dir).unwrap();
     }
