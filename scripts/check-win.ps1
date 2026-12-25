@@ -13,6 +13,16 @@ $oldPlatform = $env:QT_QPA_PLATFORM
 try {
     $env:CARGO_NET_OFFLINE = 'true'
     $env:PATH = (Join-Path $QtPrefix 'bin') + ';' + $oldPath
+    if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (Test-Path $vswhere) {
+            $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($vsInstall) {
+                $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'
+                if (Test-Path $vsCmake) { $env:PATH = "$vsCmake;$env:PATH" }
+            }
+        }
+    }
     $prefix = "-DCMAKE_PREFIX_PATH=$QtPrefix"
     Run python @('-I', 'scripts/checks/check_assets.py', '--self-test')
     Run cargo @('fmt', '--all', '--', '--check')
@@ -31,6 +41,9 @@ try {
         $image = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.Path))
         if ($image.Contains('VT_OFFLINE_FIXTURE') -ne ($variant -eq 'fixture')) {
             throw "Unexpected VT_OFFLINE_FIXTURE marker in $app.exe"
+        }
+        if (-not $image.Contains('PerMonitorV2')) {
+            throw "Missing embedded PerMonitorV2 DPI manifest in $app.exe"
         }
     }
     Write-Host 'PASS: Windows offline gate (no live microphone, desktop injection or paid calls)'

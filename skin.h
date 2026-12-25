@@ -1,12 +1,22 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QRect>
 #include <QString>
 #include <array>
 #include <optional>
 
+class QApplication;
 class QPainter;
+class QWidget;
+
+namespace vt {
+void configureHighDpi();
+QFont uiFont(double pointSize = 10.0, QFont::Weight weight = QFont::Normal);
+void applyAppFont(QApplication &app);
+void applyWindowsTitlebar(QWidget *widget, bool dark);
+} // namespace vt
 
 // The renderer gets status information, never a session or a transcript.
 struct BarView {

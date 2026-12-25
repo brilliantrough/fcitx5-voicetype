@@ -361,6 +361,8 @@ void WinBar::toggleMenu() {
   }
   menu_.setStyleSheet(
       SettingsDialog::quickMenuStyle(VoiceConfig(dir_), prefs_));
+  menu_.setFont(vt::uiFont(10.0));
+  vt::applyAppFont(*qApp);
   auto *card = new QFrame;
   menu_.layout()->addWidget(card);
   card->setObjectName("quickCard");

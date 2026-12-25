@@ -1,4 +1,5 @@
 #include "win_bar.h"
+#include "../skin.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -83,10 +84,12 @@ void serve(QLocalSocket *client, vt::WinBar &bar) {
 } // namespace
 
 int main(int argc, char **argv) {
+  vt::configureHighDpi();
   QApplication app(argc, argv);
   app.setQuitOnLastWindowClosed(false);
   app.setOrganizationName("VoiceType");
   app.setApplicationName(instance);
+  vt::applyAppFont(app);
   QCommandLineParser args;
   args.addOption({"settings", "打开设置"});
 #ifdef VOICETYPE_FIXTURE

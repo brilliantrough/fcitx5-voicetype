@@ -100,6 +100,8 @@ class Bar : public QWidget {
   void applyQuickMenuStyle() {
     quickMenu.setStyleSheet(
         SettingsDialog::quickMenuStyle(VoiceConfig(config), settings));
+    quickMenu.setFont(vt::uiFont(10.0));
+    vt::applyAppFont(*qApp);
   }
 
   void setupQuickMenu() {
@@ -614,10 +616,12 @@ public:
 };
 
 int main(int argc, char **argv) {
+  vt::configureHighDpi();
   QApplication app(argc, argv);
   app.setQuitOnLastWindowClosed(false);
   app.setOrganizationName("VoiceType");
   app.setApplicationName("voicetype-bar");
+  vt::applyAppFont(app);
   const bool wantSettings = app.arguments().contains("--settings");
   if (wantSettings) {
     auto call = QDBusMessage::createMethodCall(

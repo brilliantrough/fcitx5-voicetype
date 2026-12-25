@@ -242,10 +242,11 @@ Windows 11 端（`windows/`）以独立无焦点置顶悬浮条 + 系统托盘�
 ```powershell
 cargo fetch --locked                                        # 首次拉取锁定依赖
 pwsh -NoProfile -File scripts/check-win.ps1                 # 全量 Windows 离线门禁 + Release 构建
+pwsh -NoProfile -File scripts/package-win.ps1               # 打包 dist\ 下的 setup.exe、portable.zip 与 SHA256SUMS.txt（支持 -SignCertPfx / -SignCertThumbprint）
 python -B -O scripts/check_win_desktop.py build-win-fixture\Release\voicetype-win-fixture.exe  # 需在已解锁 Session 1 桌面运行
 ```
 
-使用 `pwsh -NoProfile -File scripts/install-win.ps1` 即可将 Release 构建安装至 `%LOCALAPPDATA%\Programs\VoiceType\`、创建开始菜单与桌面快捷方式并在 Session 1 交互桌面直接启动（自动保留 `%LOCALAPPDATA%\VoiceType\config.json`，并拒绝安装含 `VT_OFFLINE_FIXTURE` 的构建）。
+使用 `pwsh -NoProfile -File scripts/install-win.ps1` 即可将 Release 构建安装至 `%LOCALAPPDATA%\Programs\VoiceType\`、创建开始菜单与桌面快捷方式并在 Session 1 交互桌面直接启动（自动保留 `%LOCALAPPDATA%\VoiceType\config.json`，并拒绝安装含 `VT_OFFLINE_FIXTURE` 的构建）。`scripts/package-win.ps1` 产出同路径每用户 Inno Setup 6 安装包（`PrivilegesRequired=lowest`、免 UAC）与自带 Qt/MSVC 运行时的便携压缩包。
 
 ## License
 

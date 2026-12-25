@@ -1,12 +1,21 @@
 #include "skin.h"
+#include <QApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
+#ifdef Q_OS_WIN
+#include <QEvent>
+#include <QWidget>
+#include <dwmapi.h>
+#include <windows.h>
+#endif
 
 static bool validRow(const QString &row, QStringList required,
                      const QStringList &optional = {}) {
@@ -71,15 +80,120 @@ std::optional<Skin> Skin::load(const QString &fileName) {
   return skin;
 }
 
-static QFont barFont(int size = 10) {
+namespace vt {
+namespace {
+QStringList platformFontCandidates() {
 #ifdef Q_OS_WIN
-  return QFont(QStringList{"Segoe UI", "Microsoft YaHei UI", "Sans Serif"},
-               size, QFont::Medium);
+  return {QStringLiteral("Microsoft YaHei UI"),
+          QStringLiteral("Microsoft YaHei"), QStringLiteral("Segoe UI")};
 #else
-  return QFont("Sans Serif", size, QFont::Medium);
+  return {QStringLiteral("Noto Sans CJK SC"),
+          QStringLiteral("Source Han Sans SC"),
+          QStringLiteral("Source Han Sans CN"), QStringLiteral("思源黑体"),
+          QStringLiteral("Noto Sans SC"),
+          QStringLiteral("WenQuanYi Micro Hei")};
 #endif
 }
-static QFont profileFont() { return barFont(9); }
+
+constexpr const char *kPerClassFontOverrides[] = {
+    "QAbstractItemView", "QMenu", "QMenuBar", "QMessageBox", "QStatusBar"};
+
+#ifdef Q_OS_WIN
+class PopupPolishFilter final : public QObject {
+public:
+  explicit PopupPolishFilter(QObject *parent = nullptr) : QObject(parent) {}
+
+protected:
+  bool eventFilter(QObject *obj, QEvent *event) override {
+    if (event->type() == QEvent::Show) {
+      if (auto *widget = qobject_cast<QWidget *>(obj);
+          widget &&
+          (widget->windowFlags() & Qt::WindowType_Mask) == Qt::Popup &&
+          !widget->testAttribute(Qt::WA_TranslucentBackground)) {
+        if (const auto hwnd = reinterpret_cast<HWND>(widget->winId())) {
+          const DWORD pref = 2 /* DWMWCP_ROUND */;
+          DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */,
+                                &pref, sizeof(pref));
+        }
+      }
+    }
+    return false;
+  }
+};
+#endif
+
+QString uiFontFamily() {
+  static QString cached;
+  if (!cached.isEmpty())
+    return cached;
+  const QStringList candidates = platformFontCandidates();
+  if (!QGuiApplication::instance())
+    return candidates.first();
+  const QStringList families = QFontDatabase::families();
+  for (const QString &candidate : candidates) {
+    for (const QString &family : families) {
+      if (family.compare(candidate, Qt::CaseInsensitive) == 0) {
+        cached = family;
+        return cached;
+      }
+    }
+  }
+  cached = candidates.first();
+  return cached;
+}
+} // namespace
+
+void configureHighDpi() {
+  QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+      Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+}
+
+QFont uiFont(double pointSize, QFont::Weight weight) {
+  QFont font(uiFontFamily());
+  font.setPointSizeF(pointSize);
+  font.setWeight(weight);
+  // Disable GDI integer-pixel hinting so fractional DPI scaling (125%/150%)
+  // renders CJK horizontal strokes cleanly via DirectWrite/FreeType AA.
+  font.setHintingPreference(QFont::PreferNoHinting);
+  font.setStyleStrategy(QFont::PreferAntialias);
+  return font;
+}
+
+void applyAppFont(QApplication &app) {
+  const QFont font = uiFont(10.0);
+  app.setFont(font);
+  for (const char *cls : kPerClassFontOverrides)
+    app.setFont(font, cls);
+#ifdef Q_OS_WIN
+  if (!app.property("_vt_popup_filter_installed").toBool()) {
+    app.installEventFilter(new PopupPolishFilter(&app));
+    app.setProperty("_vt_popup_filter_installed", true);
+  }
+#endif
+}
+
+void applyWindowsTitlebar(QWidget *widget, bool dark) {
+#ifdef Q_OS_WIN
+  if (!widget)
+    return;
+  const auto hwnd = reinterpret_cast<HWND>(widget->winId());
+  if (!hwnd)
+    return;
+  const BOOL useDark = dark ? TRUE : FALSE;
+  DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &useDark,
+                        sizeof(useDark));
+  const COLORREF caption = dark ? RGB(0x11, 0x13, 0x18) : RGB(0xff, 0xff, 0xff);
+  DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption,
+                        sizeof(caption));
+#else
+  Q_UNUSED(widget);
+  Q_UNUSED(dark);
+#endif
+}
+} // namespace vt
+
+static QFont barFont(int size = 10) { return vt::uiFont(size, QFont::Medium); }
+static QFont profileFont() { return vt::uiFont(9.0, QFont::Medium); }
 
 static QString clippedProfileLabel(const QString &raw, bool polishOn) {
   QString label = raw.trimmed();
@@ -134,7 +248,7 @@ BarLayout Skin::layout(const BarView &view) const {
 }
 
 void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
-  p.setRenderHint(QPainter::Antialiasing);
+  p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
   p.setPen(QPen(border, 1));
   p.setBrush(background);
   p.drawRoundedRect(QRectF(QPointF(1, 1), row.size - QSize(2, 2)), radius,

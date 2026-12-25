@@ -237,10 +237,7 @@ QWidget *wrapScrollPage(QWidget *content) {
 } // namespace
 
 #ifdef Q_OS_WIN
-static const QString uiFonts = "'Segoe UI','Microsoft YaHei UI','Sans Serif'";
 static QStringList captureDevices();
-#else
-static const QString uiFonts = "'Inter','Noto Sans CJK SC','Sans Serif'";
 #endif
 
 SettingsDialog::SettingsDialog(QSettings &barSettings,
@@ -286,8 +283,7 @@ QString SettingsDialog::quickMenuStyle(const VoiceConfig &config,
   return QStringLiteral(
              "QFrame#quickCard{background:%1;border:1px solid "
              "%2;border-radius:12px;}"
-             "QLabel{color:%4;background:transparent;font-family:%13;font-size:"
-             "12.5px;}"
+             "QLabel{color:%4;background:transparent;font-size:12.5px;}"
              "QLabel#menuTitle{font-size:13px;font-weight:600;}"
              "QLabel[muted=\"true\"]{color:%5;font-size:11.5px;}"
              "QLabel[section=\"true\"]{color:%5;font-size:11px;font-weight:600;"
@@ -312,7 +308,7 @@ QString SettingsDialog::quickMenuStyle(const VoiceConfig &config,
              "12px;font-size:12.5px;font-weight:600;}"
              "QPushButton#openSettingsBtn:hover{background:%12;}")
       .arg(bg, border, divider, text, muted, hover, accent, accentSoft, readyBg)
-      .arg(readyText, offBg, dark ? "#60a5fa" : "#1d4ed8", uiFonts);
+      .arg(readyText, offBg, dark ? "#60a5fa" : "#1d4ed8");
 }
 
 RecentComparison RecentComparison::fromDelivery(const QString &raw,
@@ -1481,7 +1477,7 @@ void SettingsDialog::applyTheme(const QString &mode) {
 
   setStyleSheet(
       QStringLiteral(
-          "QDialog{background:%1;color:%7;font-family:%21;font-size:13px;}"
+          "QDialog{background:%1;color:%7;font-size:13px;}"
           "QWidget#workspace,QScrollArea,QScrollArea > QWidget > "
           "QWidget{background:%1;}"
           "QFrame#sidebar{background:%2;border-right:1px solid %6;}"
@@ -1595,7 +1591,13 @@ void SettingsDialog::applyTheme(const QString &mode) {
           .arg(bg, sidebar, card, input, border, hairline, text, muted, accent)
           .arg(accentHover, accentSoft, accentBorder, hoverBg, readyBg,
                readyBorder, readyText, planBg, planBorder)
-          .arg(planText, errText, uiFonts));
+          .arg(planText, errText));
+
+  // Re-apply PreferNoHinting after setStyleSheet (Windows Qt6 resets class
+  // font tables on stylesheet changes).
+  setFont(vt::uiFont(10.0));
+  vt::applyAppFont(*qApp);
+  vt::applyWindowsTitlebar(this, dark);
 
   const QColor iconColor(dark ? "#cbd5e1" : "#475569");
   for (int i = 0; i < navList->count(); ++i)

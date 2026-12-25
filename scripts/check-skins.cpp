@@ -36,7 +36,23 @@ int main(int argc, char **argv) {
   if (!QDir::setCurrent(dir.path()))
     qFatal("Cannot enter temporary directory");
   qputenv("QT_QPA_PLATFORM", "offscreen:configfile=screens.conf");
+  vt::configureHighDpi();
   QApplication app(argc, argv);
+  vt::applyAppFont(app);
+  if (QGuiApplication::highDpiScaleFactorRoundingPolicy() !=
+      Qt::HighDpiScaleFactorRoundingPolicy::PassThrough)
+    qFatal("Expected PassThrough HiDPI scale rounding policy");
+  auto assertCrispFonts = [&] {
+    if (app.font().hintingPreference() != QFont::PreferNoHinting ||
+        !(app.font().styleStrategy() & QFont::PreferAntialias))
+      qFatal("App font lost PreferNoHinting or PreferAntialias");
+    for (const char *cls : {"QAbstractItemView", "QMenu", "QMenuBar",
+                            "QMessageBox", "QStatusBar"}) {
+      if (app.font(cls).hintingPreference() != QFont::PreferNoHinting)
+        qFatal("Per-class font lost PreferNoHinting: %s", cls);
+    }
+  };
+  assertCrispFonts();
   if (!QDir::setCurrent(originalPath))
     qFatal("Cannot restore working directory");
   const auto ini = dir.filePath("settings.ini");
@@ -381,6 +397,23 @@ int main(int argc, char **argv) {
           std::optional<bool>(false))
     qFatal("Absent unified switches must be off");
   SettingsDialog unified(settings, voiceDir, fcitxIni, true);
+  assertCrispFonts();
+  unified.ensurePolished();
+  auto *pageTitle = unified.findChild<QLabel *>("pageTitle");
+  auto *navList = unified.findChild<QListWidget *>("navList");
+  if (pageTitle)
+    pageTitle->ensurePolished();
+  if (navList)
+    navList->ensurePolished();
+  if (unified.font().hintingPreference() != QFont::PreferNoHinting ||
+      unified.styleSheet().contains("font-family", Qt::CaseInsensitive) ||
+      !pageTitle ||
+      pageTitle->font().hintingPreference() != QFont::PreferNoHinting ||
+      !navList ||
+      navList->font().hintingPreference() != QFont::PreferNoHinting ||
+      SettingsDialog::quickMenuStyle(VoiceConfig(voiceDir), settings)
+          .contains("font-family", Qt::CaseInsensitive))
+    qFatal("SettingsDialog or quickMenuStyle overrode PreferNoHinting font");
   auto *instances = unified.findChild<QListWidget *>("profileList");
   auto *skins = unified.findChild<QListWidget *>("skinList");
   if (!instances || instances->count() != 2 || !skins ||

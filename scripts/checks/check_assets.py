@@ -15,8 +15,9 @@ ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt
            'scripts/install', 'scripts/migrate.py', 'scripts/check-install.py', 'voicetype-bar.service',
            'scripts/check_core.py', 'scripts/fixture.cpp', 'scripts/checks/check_assets.py',
            'scripts/check_win_core.py', 'scripts/check_win_desktop.py', 'scripts/check-win.ps1',
-           'scripts/install-win.ps1', 'windows/check_win_session.cpp',
-           'windows/main.cpp',
+           'scripts/install-win.ps1', 'scripts/package-win.ps1', 'windows/check_win_session.cpp',
+           'windows/main.cpp', 'windows/voicetype.manifest', 'windows/voicetype.rc',
+           'windows/voicetype.ico', 'windows/packaging/installer.iss',
            *(f'windows/{name}.{ext}' for name in ('session_controller', 'win_focus', 'win_hotkey',
                                                  'win_injector', 'win_secfile', 'win_bar') for ext in ('h', 'cpp')))
 
@@ -35,7 +36,7 @@ def check(root):
         raise SystemExit('缺少 .git，无法检查索引和敏感文件名')
     required: set[str] = set(ENTRIES)
     for folder, suffixes in [('src', {'.rs'}), ('fcitx5', {'.cpp', '.h'}),
-                             ('windows', {'.cpp', '.h', '.hpp', '.rc', '.manifest', '.ps1'})]:
+                             ('windows', {'.cpp', '.h', '.hpp', '.rc', '.manifest', '.ps1', '.iss', '.ico'})]:
         required.update(p.relative_to(root).as_posix() for p in (root / folder).rglob('*')
                         if p.suffix.casefold() in suffixes)
     missing = {name for name in required if not (root / name).is_file()}

@@ -37,9 +37,22 @@ try {
     if (-not (Test-Path $deploy)) {
         throw "Missing windeployqt6.exe at $deploy"
     }
-    & $deploy --release --no-translations $dstExe
+    & $deploy --release --compiler-runtime --no-translations --no-opengl-sw --no-system-d3d-compiler $dstExe
     if ($LASTEXITCODE -ne 0) {
         throw "windeployqt6 failed ($LASTEXITCODE)"
+    }
+    Get-ChildItem $InstallDir -Filter 'vc_redist*.exe' -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($vsInstall) {
+            $crtDir = Get-ChildItem "$vsInstall\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if ($crtDir) {
+                Copy-Item (Join-Path $crtDir '*.dll') $InstallDir -Force
+            }
+        }
     }
 
     $wsh = New-Object -ComObject WScript.Shell
