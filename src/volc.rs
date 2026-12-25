@@ -5,9 +5,10 @@ use anyhow::{bail, ensure, Context, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::Path;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -61,6 +62,7 @@ pub struct Route {
 impl Config {
     /// Applies optional provider selection and VolcEngine overrides from `asr.json`.
     /// Non-VolcEngine preset providers fail fast with a clear message instead of opening a socket.
+    #[cfg(unix)]
     pub fn apply_asr_file(&mut self, dir: Option<&Path>) -> Result<()> {
         let Some(dir) = dir else {
             return Ok(());
@@ -72,12 +74,10 @@ impl Config {
             Err(e) => return Err(e).context("failed to stat asr.json"),
         };
         ensure!(meta.is_file(), "expected regular asr.json");
-        let file = fs::File::open(&path)?;
-        ensure!(
-            file.metadata()?.permissions().mode() & 0o077 == 0,
-            "asr.json requires 0600"
-        );
-        let doc: Value = serde_json::from_reader(file).context("invalid asr.json")?;
+        self.apply_asr(&crate::config::read_secure_json(&path).context("invalid asr.json")?)
+    }
+
+    pub fn apply_asr(&mut self, doc: &Value) -> Result<()> {
         let provider = doc["provider"]
             .as_str()
             .map(str::trim)
@@ -203,10 +203,11 @@ async fn connect(cfg: &Config) -> Result<Ws> {
 /// A closed audio channel ends the utterance after all queued PCM is sent.
 pub async fn run(
     cfg: &Config,
-    audio: mpsc::UnboundedReceiver<Result<Vec<u8>>>,
+    audio: crate::audio::Pending,
     on_event: impl FnMut(Event),
 ) -> Result<Option<String>> {
-    stream(connect(cfg).await?, cfg, audio, on_event).await
+    let frames = audio.ready().await?;
+    stream(connect(cfg).await?, cfg, frames, on_event).await
 }
 
 async fn stream(
@@ -465,8 +466,10 @@ mod tests {
         assert!(Config::default().routes().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn asr_file_applies_volc_overrides_and_blocks_planned_providers() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&dir).unwrap();
         let file = dir.join("asr.json");
@@ -635,7 +638,9 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let text = rt.block_on(run(&cfg, audio_rx, |_| {})).unwrap();
+        let text = rt
+            .block_on(async { stream(connect(&cfg).await?, &cfg, audio_rx, |_| {}).await })
+            .unwrap();
         eprintln!("final={text:?}");
     }
 }

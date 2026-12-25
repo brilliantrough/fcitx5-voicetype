@@ -4,6 +4,8 @@
 /.cache/
 /compile_commands.json
 __pycache__/
+config.json
+asr.json
 ark.json
 corrections.json
 polish.enabled

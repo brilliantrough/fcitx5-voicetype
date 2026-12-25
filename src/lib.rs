@@ -1,11 +1,12 @@
 //! C ABI used by the fcitx5 addon (`fcitx5/voicetype.cpp`).
 //!
-//! The addon owns a warm microphone. Only an active session opens a socket.
+//! The host owns the microphone. Only an active session opens a socket.
 //! Finish closes that session's PCM queue; freeing it also cancels pending I/O.
 //! Events are delivered through the callback from a worker thread; after
 //! `vt_session_free` returns no callback is ever invoked again.
 
 mod audio;
+mod config;
 mod corrections;
 mod polish;
 mod volc;
@@ -54,7 +55,7 @@ struct Callback {
 }
 
 pub struct VtSession {
-    buffer: audio::Shared,
+    lease: audio::Lease,
     cancel: oneshot::Sender<()>,
     callback: Arc<Mutex<Option<Callback>>>,
 }
@@ -71,10 +72,50 @@ unsafe fn cstr(p: *const c_char) -> String {
 }
 
 /// # Safety
+/// Keys are null or NUL-terminated. Invalid single-file configurations never enable capture.
+#[no_mangle]
+pub unsafe extern "C" fn vt_has_asr_config(
+    ark_key: *const c_char,
+    speech_key: *const c_char,
+) -> c_int {
+    let keys = volc::Config {
+        ark_api_key: unsafe { cstr(ark_key) },
+        speech_api_key: unsafe { cstr(speech_key) },
+        ..Default::default()
+    };
+    match config::Source::load().and_then(|source| {
+        #[cfg(unix)]
+        if matches!(source, config::Source::Legacy(_)) {
+            return Ok(keys);
+        }
+        source.asr(keys)
+    }) {
+        Ok(cfg) => (!cfg.ark_api_key.is_empty() || !cfg.speech_api_key.is_empty()) as c_int,
+        Err(e) => {
+            eprintln!("voicetype: {e:#}");
+            0
+        }
+    }
+}
+
+/// # Safety
 /// `device` is null or points to a NUL-terminated name.
 #[no_mangle]
 pub unsafe extern "C" fn vt_mic_new(device: *const c_char) -> *mut Mic {
-    Box::into_raw(Box::new(Mic::new(unsafe { cstr(device) })))
+    unsafe { vt_mic_new_with_mode(device, 1) }
+}
+
+/// # Safety
+/// `device` is null or points to a NUL-terminated name.
+#[no_mangle]
+pub unsafe extern "C" fn vt_mic_new_with_mode(
+    device: *const c_char,
+    pre_roll_enabled: c_int,
+) -> *mut Mic {
+    Box::into_raw(Box::new(Mic::new(
+        unsafe { cstr(device) },
+        pre_roll_enabled != 0,
+    )))
 }
 
 /// # Safety
@@ -88,7 +129,7 @@ pub unsafe extern "C" fn vt_mic_free(mic: *mut Mic) {
 
 /// # Safety
 /// `cfg` and its microphone must be valid; `cb` must stay callable until
-/// `vt_session_free` returns.
+/// `vt_session_free` returns. Copy data and post asynchronously; do not free inside `cb`.
 #[no_mangle]
 pub unsafe extern "C" fn vt_session_start(
     cfg: *const VtConfig,
@@ -96,7 +137,7 @@ pub unsafe extern "C" fn vt_session_start(
     user: *mut c_void,
 ) -> *mut VtSession {
     let c = &*cfg;
-    let mut cfg = volc::Config {
+    let cfg = volc::Config {
         ark_api_key: cstr(c.ark_api_key),
         speech_api_key: cstr(c.speech_api_key),
         hotwords: cstr(c.hotwords)
@@ -108,8 +149,8 @@ pub unsafe extern "C" fn vt_session_start(
         context: cstr(c.context),
         ..Default::default()
     };
-    let buffer = (*c.mic).buffer.clone();
-    let audio = buffer.lock().unwrap().begin(std::time::Instant::now());
+    let (lease, audio) = unsafe { &*c.mic }.acquire();
+    let recording = lease.clone();
     let (cancel, cancelled) = oneshot::channel();
     let callback = Arc::new(Mutex::new(Some(Callback {
         cb,
@@ -126,7 +167,6 @@ pub unsafe extern "C" fn vt_session_start(
                 }
             };
             let body = || -> anyhow::Result<()> {
-                let audio_rx = audio?;
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
@@ -135,21 +175,24 @@ pub unsafe extern "C" fn vt_session_start(
                         biased;
                         _ = cancelled => Ok(()),
                         result = async {
-                            let dir = polish::dir();
-                            cfg.apply_asr_file(dir.as_deref())?;
-                            let enabled = dir.as_ref().is_some_and(|d| d.join("polish.enabled").is_file());
-                            let raw = volc::run(&cfg, audio_rx, |ev| match ev {
+                            let source = config::Source::load()?;
+                            let cfg = source.asr(cfg)?;
+                            let enabled = source.polish_enabled();
+                            let raw = volc::run(&cfg, audio, |ev| match ev {
                                 volc::Event::Level(peak) => emit(VT_LEVEL_BASE + peak, ""),
                                 volc::Event::Partial(t) => emit(VT_EVENT_PARTIAL, &t),
                             }).await?;
-                            deliver(raw.as_deref().unwrap_or_default(), dir.as_deref(), enabled, &cfg.hotwords, emit).await;
+                            recording.release();
+                            deliver(raw.as_deref().unwrap_or_default(), &source, enabled, &cfg.hotwords, emit).await;
                             Ok(())
                         } => result,
                     }
                 })
             };
             // A panic must not leave the addon waiting forever: report it.
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+            recording.release();
+            match result {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => emit(VT_EVENT_ERROR, &format!("{e:#}")),
                 Err(p) => {
@@ -164,7 +207,7 @@ pub unsafe extern "C" fn vt_session_start(
         })
         .expect("failed to spawn voicetype worker");
     Box::into_raw(Box::new(VtSession {
-        buffer,
+        lease,
         cancel,
         callback,
     }))
@@ -172,7 +215,7 @@ pub unsafe extern "C" fn vt_session_start(
 
 async fn deliver(
     raw: &str,
-    dir: Option<&std::path::Path>,
+    source: &config::Source,
     polish_enabled: bool,
     hotwords: &[String],
     mut emit: impl FnMut(c_int, &str),
@@ -181,9 +224,7 @@ async fn deliver(
         emit(VT_EVENT_FINAL, raw);
         return;
     }
-    let correction = dir
-        .and_then(|d| corrections::load(d, raw))
-        .unwrap_or_default();
+    let correction = source.corrections(raw);
     let fallback = correction.text.as_deref().unwrap_or(raw);
     if correction.text.is_some() {
         emit(VT_EVENT_ORIGINAL, raw);
@@ -193,7 +234,7 @@ async fn deliver(
         return;
     }
     emit(VT_EVENT_POLISHING, fallback);
-    match polish::edit(raw, hotwords, &correction.hints).await {
+    match polish::edit(source, raw, hotwords, &correction.hints).await {
         Ok(edited) => emit(VT_EVENT_FINAL, &edited),
         Err(error) => emit(VT_EVENT_FALLBACK, polish::reason(&error)),
     }
@@ -206,7 +247,7 @@ async fn deliver(
 #[no_mangle]
 pub unsafe extern "C" fn vt_session_finish(s: *mut VtSession) {
     if let Some(s) = unsafe { s.as_ref() } {
-        s.buffer.lock().unwrap().end();
+        s.lease.release();
     }
 }
 
@@ -221,12 +262,12 @@ pub unsafe extern "C" fn vt_session_free(s: *mut VtSession) {
         return;
     }
     let s = unsafe { Box::from_raw(s) };
+    s.lease.release();
     s.callback.lock().unwrap().take();
     let _ = s.cancel.send(());
-    s.buffer.lock().unwrap().end();
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
@@ -240,9 +281,15 @@ mod tests {
             let book = serde_json::json!({"enabled": enabled, "words": {"蓝图": "Blue"}});
             fs::write(&file, book.to_string()).unwrap();
             let mut events = Vec::new();
-            deliver("使用蓝图", Some(&dir), false, &[], |kind, text| {
-                events.push((kind, text.to_owned()));
-            })
+            deliver(
+                "使用蓝图",
+                &config::Source::Legacy(Some(dir.clone())),
+                false,
+                &[],
+                |kind, text| {
+                    events.push((kind, text.to_owned()));
+                },
+            )
             .await;
             if enabled {
                 assert_eq!(events.remove(0), (VT_EVENT_ORIGINAL, "使用蓝图".into()));

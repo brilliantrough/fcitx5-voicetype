@@ -1,11 +1,9 @@
 //! Personal substitutions run on the local ASR final, never on drafts or audio.
 use crate::polish;
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    path::Path,
-};
+use std::collections::{BTreeMap, HashSet};
+#[cfg(unix)]
+use std::{fs, path::Path};
 
 #[derive(Default)]
 pub struct Corrections {
@@ -13,12 +11,16 @@ pub struct Corrections {
     pub hints: BTreeMap<String, String>,
 }
 
+#[cfg(unix)]
 pub fn load(dir: &Path, raw: &str) -> Option<Corrections> {
     let path = dir.join("corrections.json");
     if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let mut book: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    parse(serde_json::from_slice(&fs::read(path).ok()?).ok()?, raw)
+}
+
+pub fn parse(mut book: Value, raw: &str) -> Option<Corrections> {
     if book["enabled"] != true {
         return None;
     }

@@ -57,9 +57,7 @@ void VoiceType::reloadConfig() {
   readAsIni(config_, CONF_PATH);
   updateMicrophone();
   FCITX_INFO() << "voicetype: hotkeys " << Key::keyListToString(*config_.hotkey)
-               << ", key configured: " << std::boolalpha
-               << !(config_.arkApiKey->empty() &&
-                    config_.speechApiKey->empty());
+               << ", key configured: " << std::boolalpha << (mic_ != nullptr);
 }
 
 void VoiceType::setConfig(const RawConfig &raw) {
@@ -69,8 +67,8 @@ void VoiceType::setConfig(const RawConfig &raw) {
 }
 
 void VoiceType::updateMicrophone() {
-  const bool enabled =
-      !config_.arkApiKey->empty() || !config_.speechApiKey->empty();
+  const bool enabled = vt_has_asr_config(config_.arkApiKey->c_str(),
+                                         config_.speechApiKey->c_str());
   if (enabled && mic_ && device_ == *config_.audioDevice)
     return;
   stop();

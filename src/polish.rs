@@ -1,10 +1,8 @@
 //! Only finalized dictation goes to the configured polish model. Never forward the speech key or window contents.
+use crate::config::Source;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap, env, fs, os::unix::fs::PermissionsExt, path::Path, path::PathBuf,
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 const DEFAULT_ARK_URL: &str = "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
 const DEFAULT_OPENAI_URL: &str = "https://api.openai.com/v1/chat/completions";
@@ -37,27 +35,6 @@ struct PolishConfig {
     timeout_base_sec: u64,
     timeout_max_sec: u64,
     system_prompt: Option<String>,
-}
-
-pub fn dir() -> Option<PathBuf> {
-    env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|d| d.join("VoiceType"))
-}
-
-fn read_secure_json(path: &Path) -> Result<Value> {
-    ensure!(
-        fs::symlink_metadata(path)?.is_file(),
-        "expected regular config file"
-    );
-    let file = fs::File::open(path)?;
-    ensure!(
-        file.metadata()?.permissions().mode() & 0o077 == 0,
-        "config file requires 0600"
-    );
-    Ok(serde_json::from_reader(file)?)
 }
 
 fn parse_protocol(raw: Option<&str>) -> Result<Protocol> {
@@ -203,8 +180,9 @@ fn timeout_ms_for(chars: usize, base_sec: u64, max_sec: u64) -> u64 {
 
 #[no_mangle]
 pub extern "C" fn vt_polish_timeout_ms(chars: usize) -> u64 {
-    let (base, max) = dir()
-        .and_then(|d| read_secure_json(&d.join("ark.json")).ok())
+    let (base, max) = Source::load()
+        .and_then(|source| source.polish())
+        .ok()
         .and_then(|v| active_profile_value(&v).ok().map(parse_timeout_bounds))
         .unwrap_or((DEFAULT_TIMEOUT_BASE_SEC, DEFAULT_TIMEOUT_MAX_SEC));
     timeout_ms_for(chars, base, max)
@@ -237,9 +215,13 @@ fn system_prompt(
     prompt
 }
 
-pub async fn edit(raw: &str, words: &[String], hints: &BTreeMap<String, String>) -> Result<String> {
-    let path = dir().context("missing config directory")?.join("ark.json");
-    let json_cfg = read_secure_json(&path)?;
+pub async fn edit(
+    source: &Source,
+    raw: &str,
+    words: &[String],
+    hints: &BTreeMap<String, String>,
+) -> Result<String> {
+    let json_cfg = source.polish()?;
     #[cfg(voicetype_fixture)]
     let cfg = {
         let mut c = parse_config(&json_cfg)?;
@@ -723,6 +705,7 @@ mod tests {
     async fn billable_ark_sample() {
         let start = std::time::Instant::now();
         let text = edit(
+            &Source::load().unwrap(),
             "那个那个，帮我帮我检查一下这个项目，呃，先不要修改代码，把结论告诉我。",
             &["OpenCode".into()],
             &BTreeMap::new(),

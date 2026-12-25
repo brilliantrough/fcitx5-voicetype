@@ -7,6 +7,8 @@
 extern "C" {
 struct Mic;
 Mic *vt_mic_new(const char *device);
+Mic *vt_mic_new_with_mode(const char *device, int pre_roll_enabled);
+int vt_has_asr_config(const char *ark_key, const char *speech_key);
 void vt_mic_free(Mic *mic);
 struct VtConfig {
   const char *ark_api_key;
@@ -16,6 +18,7 @@ struct VtConfig {
   const Mic *mic;
 };
 struct VtSession;
+// Copy text and dispatch asynchronously; never reenter vt_session_free here.
 using VtCallback = void (*)(void *user, int kind, const char *text);
 VtSession *vt_session_start(const VtConfig *cfg, VtCallback cb, void *user);
 void vt_session_finish(VtSession *s);

@@ -13,7 +13,11 @@ uint64_t vt_polish_timeout_ms(std::size_t chars) {
 }
 
 struct Mic {};
-Mic *vt_mic_new(const char *) { return new Mic; }
+Mic *vt_mic_new(const char *device) { return vt_mic_new_with_mode(device, 1); }
+Mic *vt_mic_new_with_mode(const char *, int) { return new Mic; }
+int vt_has_asr_config(const char *ark, const char *speech) {
+  return (ark && *ark) || (speech && *speech);
+}
 void vt_mic_free(Mic *mic) { delete mic; }
 struct VtSession {
   VtCallback send;

@@ -19,31 +19,37 @@ def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT, env=env).decode().split('\0')[:-1]
 
 
+def normalized(path):
+    return Path(path).as_posix().casefold()
+
+
 def check():
+    if not (ROOT / '.git').exists():
+        raise SystemExit('缺少 .git，无法检查索引和敏感文件名')
     required: set[str] = set(ENTRIES)
-    for pattern in ('src/**/*.rs', 'fcitx5/*.cpp', 'fcitx5/*.h'):
-        required.update(str(p.relative_to(ROOT)) for p in ROOT.glob(pattern))
+    for folder, suffixes in [('src', {'.rs'}), ('fcitx5', {'.cpp', '.h'}),
+                             ('windows', {'.cpp', '.h', '.hpp', '.rc', '.manifest', '.ps1'})]:
+        required.update(p.relative_to(ROOT).as_posix() for p in (ROOT / folder).rglob('*')
+                        if p.suffix.casefold() in suffixes)
     missing = {name for name in required if not (ROOT / name).is_file()}
     if missing:
         raise SystemExit(f'请恢复缺失的项目文件：{sorted(missing)}')
-    if not (ROOT / '.git').exists():
-        print('SKIP: 源码包无 .git，未检查入库状态和敏感文件名')
-        return
+    required = {normalized(name) for name in required}
 
     indexed = set()
     for record in git('ls-files', '--stage', '-z'):
         meta, name = record.split('\t', 1)
         mode, _, stage = meta.split()
         if stage == '0' and mode in ('100644', '100755'):
-            indexed.add(name)
-        path = Path(name)
-        if (path.name in {'ark.json', 'asr.json', 'corrections.json', 'polish.enabled', '.env'}
-                or path.suffix.lower() in {'.wav', '.pcm', '.voicetype'}
+            indexed.add(normalized(name))
+        path = Path(normalized(name))
+        if (path.name in {'config.json', 'ark.json', 'asr.json', 'corrections.json', 'polish.enabled', '.env'}
+                or path.suffix in {'.wav', '.pcm', '.voicetype'}
                 or path.parts[-2:] == ('conf', 'voicetype.conf')):
             raise SystemExit(f'请从 Git 索引移除个人配置或录音，保留本地文件：{name}')
     # ls-files also reports intent-to-add entries, which a commit would omit.
-    indexed.difference_update(git('diff', '--ita-invisible-in-index', '--diff-filter=A',
-                                  '--name-only', '-z', '--'))
+    pending = git('diff', '--ita-invisible-in-index', '--diff-filter=A', '--name-only', '-z', '--')
+    indexed.difference_update(map(normalized, pending))
     if required - indexed:
         raise SystemExit(f'请核对并完整 git add 项目文件：{sorted(required - indexed)}')
 
