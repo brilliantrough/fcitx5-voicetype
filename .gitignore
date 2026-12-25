@@ -1,5 +1,7 @@
 /target
 /build
+/build-win-*/
+/dist/
 /.pi
 /.cache/
 /compile_commands.json

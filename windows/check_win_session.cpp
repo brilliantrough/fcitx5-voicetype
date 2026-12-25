@@ -311,8 +311,15 @@ namespace mock {
 std::map<UINT, HANDLE> data;
 DWORD sequence = 1;
 UINT denied = 0;
+bool dirty = false;
 BOOL WINAPI open(HWND) { return TRUE; }
-BOOL WINAPI close() { return TRUE; }
+BOOL WINAPI close() {
+  if (dirty) {
+    ++sequence;
+    dirty = false;
+  }
+  return TRUE;
+}
 UINT WINAPI next(UINT previous) {
   auto iter = data.upper_bound(previous);
   SetLastError(ERROR_SUCCESS);
@@ -321,6 +328,7 @@ UINT WINAPI next(UINT previous) {
 HANDLE WINAPI get(UINT id) { return data.at(id); }
 BOOL WINAPI empty() {
   ++sequence;
+  dirty = true;
   for (const auto &entry : data)
     if (entry.second)
       GlobalFree(static_cast<HGLOBAL>(entry.second));
@@ -331,6 +339,7 @@ HANDLE WINAPI set(UINT id, HANDLE handle) {
   if (id == denied)
     return nullptr;
   ++sequence;
+  dirty = true;
   data[id] = handle;
   return handle;
 }

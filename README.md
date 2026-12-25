@@ -230,6 +230,23 @@ python3 scripts/ictest.py 4                                          # 真实桌
 - **Isolate the audio layer.** `cargo run --example probe <name-substring>` enumerates input devices, prints which one matches and the negotiated config, and builds a stream exactly like the addon does — no fcitx5 involved. Handy for telling an audio problem apart from an fcitx5 problem.
 - **After upgrading fcitx5** rebuild and reinstall the addon, then restart fcitx5 — a running fcitx5 whose libraries were replaced underneath tends to crash on the next restart.
 
+## Windows Companion
+
+Windows 11 端（`windows/`）以独立无焦点置顶悬浮条 + 系统托盘运行（`voicetype-win.exe`），不安装、不修改、不切换系统 TSF 输入法，可与微软拼音、豆包输入法等和平共存。
+
+- **默认热键**：`F8`（避开豆包输入法默认占用的 `Right Alt`），可在设置页自定义单键、单修饰键或组合键（如 `Ctrl+Alt+Space`）。
+- **统一配置**：`%LOCALAPPDATA%\VoiceType\config.json`（`schema_version: 1`，拒绝重解析点且仅当前用户私有 DACL 原子写），与 Linux 端共用同一 schema，设置页提供一键导出/导入。
+- **采集与注入**：默认按需开麦（保护蓝牙耳机 A2DP 音质），可在设置页开启「常驻预录 500 ms」；默认 `SendInput(KEYEVENTF_UNICODE)` 不碰剪贴板，也可切换「剪贴板安全粘贴」（写前校验全格式可备份、附 Win11 禁历史/禁监控标记，仅在剪贴板序号未变时还原）。
+- **构建与离线门禁**（需 MSVC x64、Rust MSVC、CMake、Qt 6.5+ Widgets/Network、Python 3.10+ 与 `websockets >= 12`）：
+
+```powershell
+cargo fetch --locked                                        # 首次拉取锁定依赖
+pwsh -NoProfile -File scripts/check-win.ps1                 # 全量 Windows 离线门禁 + Release 构建
+python -B -O scripts/check_win_desktop.py build-win-fixture\Release\voicetype-win-fixture.exe  # 需在已解锁 Session 1 桌面运行
+```
+
+使用 `windeployqt6 --release --no-translations dist\VoiceType\voicetype-win.exe` 即可打包独立便携目录；`check-win.ps1` 自动校验 `voicetype-win.exe` 不含 `VT_OFFLINE_FIXTURE` 标记。
+
 ## License
 
 MIT

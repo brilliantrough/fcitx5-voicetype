@@ -130,11 +130,13 @@ std::string
   };
   if (!publish(api, replacement, false))
     return restore() ? "安全粘贴写入失败" : "剪贴板恢复失败";
-  const DWORD sequence = api.sequence();
-  if (!sequence)
-    return restore() ? "剪贴板序号不可用" : "剪贴板恢复失败";
   if (!api.close())
     return "无法关闭剪贴板";
+  // Windows 11 bumps the clipboard sequence number when CloseClipboard commits
+  // synthesized formats, so capture it after closing before pasting.
+  const DWORD sequence = api.sequence();
+  if (!sequence)
+    return "剪贴板序号不可用";
   auto error = send(sequence);
   // SendInput only acknowledges queuing. Never retry an unconfirmed paste.
   Sleep(150);
