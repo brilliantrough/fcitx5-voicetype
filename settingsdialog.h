@@ -1,7 +1,11 @@
 #pragma once
 
 #include <QDialog>
+#include <QJsonObject>
 #include <QList>
+#ifdef Q_OS_WIN
+#include "windows/win_hotkey.h"
+#endif
 #include <QNetworkAccessManager>
 #include <QSettings>
 #include <QString>
@@ -24,7 +28,26 @@ class QTableWidget;
 class QWidget;
 class Transcript;
 
+// An empty snapshot means absence, never a broken or inaccessible file.
+struct VoiceConfig {
+  explicit VoiceConfig(const QString &dir);
+  QString path;
+  QString error;
+  QJsonObject root;
+  bool unified() const;
+  bool save(const QJsonObject &next, QString &failure);
+  QString skin(const QSettings &settings) const;
+  QString theme(const QSettings &settings) const;
+  bool setUi(QSettings &settings, const QString &key, const QString &value,
+             QString &failure);
+#ifdef Q_OS_WIN
+  static std::optional<vt::Hotkey> hotkey(QString text);
+#endif
+};
+
 struct RecentComparison {
+  static RecentComparison fromDelivery(const QString &raw, const QString &text,
+                                       const QString &reason, quint64 ms);
   QString summary;
   QString raw;
   QString committed;
@@ -59,12 +82,19 @@ public:
   void selectPage(Page page, const QString &pickedWrongWord = {});
   void setRecentComparison(const RecentComparison &recent);
   bool saveAll();
+  bool exportConfig(const QString &path, QString &error);
+  bool importConfig(const QString &path, QString &error);
 
   // Shared helpers for the floating bar quick menu & automated tests.
   static QString normalizePolishEndpoint(const QString &protocol,
                                          const QString &baseUrl);
-  static bool resolveDarkTheme(const QSettings &barSettings);
-  static QList<QuickProfileItem> readQuickProfiles(const QString &voiceConfigDir);
+  static QString quickMenuStyle(const VoiceConfig &config,
+                                const QSettings &settings);
+  static std::optional<bool> readPolishEnabled(const QString &dir);
+  static bool togglePolishEnabled(const QString &dir, bool enabled,
+                                  QString &error);
+  static QList<QuickProfileItem>
+      readQuickProfiles(const QString &voiceConfigDir);
   static bool switchActivePolishProfile(const QString &voiceConfigDir,
                                         const QString &profileId,
                                         QString &error);
@@ -117,17 +147,21 @@ private:
   void applyTheme(const QString &mode);
   bool resolvedDark(const QString &mode) const;
   void loadAll();
+#ifndef Q_OS_WIN
   void loadFcitxIni();
+  bool saveFcitxIni(QString &error);
+  void notifyFcitxReload();
+#endif
   void loadAsrJson();
   void loadPolishJson();
   void loadWordBookJson();
   void reloadSkins();
 
-  bool saveFcitxIni(QString &error);
-  bool saveAsrJson(QString &error);
-  bool savePolishJson(QString &error);
-  bool saveWordBookJson(QString &error);
-  void notifyFcitxReload();
+  bool collectConfig(QJsonObject &doc, QString &error);
+  bool saveAsrJson(QString &error, QJsonObject *config = nullptr);
+  bool savePolishJson(QString &error, QJsonObject *config = nullptr);
+  bool saveWordBookJson(QString &error, QJsonObject *config = nullptr);
+  void applied();
 
   void updateAsrUi(const QString &provider);
   void updatePolishUi(bool rebuildThinking);
@@ -149,6 +183,7 @@ private:
 
   QSettings &settings;
   QString configDir;
+  VoiceConfig source;
   QString fcitxPath;
   bool online = false;
   QString themeMode = QStringLiteral("auto");
@@ -164,7 +199,13 @@ private:
 
   // General page (voicetype.conf)
   QLineEdit *hotkeyEdit = nullptr;
+#ifdef Q_OS_WIN
+  QComboBox *audioDevices = nullptr;
+  QComboBox *injectionMode = nullptr;
+  QCheckBox *preRoll = nullptr;
+#else
   QLineEdit *audioDeviceEdit = nullptr;
+#endif
   QPlainTextEdit *hotwordsEdit = nullptr;
   QLineEdit *contextEdit = nullptr;
   QList<IniSection> loadedIni;

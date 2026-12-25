@@ -71,8 +71,15 @@ std::optional<Skin> Skin::load(const QString &fileName) {
   return skin;
 }
 
-static QFont barFont() { return QFont("Sans Serif", 10, QFont::Medium); }
-static QFont profileFont() { return QFont("Sans Serif", 9, QFont::Medium); }
+static QFont barFont(int size = 10) {
+#ifdef Q_OS_WIN
+  return QFont(QStringList{"Segoe UI", "Microsoft YaHei UI", "Sans Serif"},
+               size, QFont::Medium);
+#else
+  return QFont("Sans Serif", size, QFont::Medium);
+#endif
+}
+static QFont profileFont() { return barFont(9); }
 
 static QString clippedProfileLabel(const QString &raw, bool polishOn) {
   QString label = raw.trimmed();
@@ -178,7 +185,7 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
     scaleIcon(row.polish.center().x(), 0.8);
     p.setPen(Qt::NoPen);
     p.setBrush(view.polish ? accent : muted);
-    auto star = [&](int x, int y, int r) {
+    auto star = [&p](int x, int y, int r) {
       p.drawPolygon(QPolygon({{x, y - r},
                               {x + r / 3, y - r / 3},
                               {x + r, y},
@@ -204,17 +211,18 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
     p.setFont(profileFont());
     p.setPen(view.polish ? text : muted);
     const QRectF textRect = pill.adjusted(7, 0, -14, 0);
-    const QString drawn = QFontMetrics(profileFont())
-                              .elidedText(label, Qt::ElideRight,
-                                          std::max(1, qRound(textRect.width())));
+    const QString drawn =
+        QFontMetrics(profileFont())
+            .elidedText(label, Qt::ElideRight,
+                        std::max(1, qRound(textRect.width())));
     p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, drawn);
 
     // Subtle dropdown chevron
-    const qreal cx = pill.right() - 8.5;
+    const qreal chevronX = pill.right() - 8.5;
     const qreal cy = pill.center().y() + 0.5;
     p.setPen(QPen(muted, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.drawLine(QPointF(cx - 2.6, cy - 1.2), QPointF(cx, cy + 1.5));
-    p.drawLine(QPointF(cx, cy + 1.5), QPointF(cx + 2.6, cy - 1.2));
+    p.drawLine(QPointF(chevronX - 2.6, cy - 1.2), QPointF(chevronX, cy + 1.5));
+    p.drawLine(QPointF(chevronX, cy + 1.5), QPointF(chevronX + 2.6, cy - 1.2));
   }
   if (!row.settings.isEmpty()) {
     const qreal scx = row.settings.center().x();

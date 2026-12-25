@@ -1,4 +1,5 @@
-# Requires x64 MSVC, Rust MSVC, CMake and Python with websockets.sync.
+# Requires x64 MSVC, Rust MSVC, CMake, Qt6 Widgets/Network and Python with websockets.sync.
+param([string]$QtPrefix = 'D:\Qt\6.12.0\msvc2022_64')
 $ErrorActionPreference = 'Stop'
 function Run([string]$program, [string[]]$arguments) {
     & $program @arguments
@@ -7,18 +8,35 @@ function Run([string]$program, [string[]]$arguments) {
 
 Push-Location (Join-Path $PSScriptRoot '..')
 $previous = $env:CARGO_NET_OFFLINE
+$oldPath = $env:PATH
+$oldPlatform = $env:QT_QPA_PLATFORM
 try {
     $env:CARGO_NET_OFFLINE = 'true'
+    $env:PATH = (Join-Path $QtPrefix 'bin') + ';' + $oldPath
+    $prefix = "-DCMAKE_PREFIX_PATH=$QtPrefix"
     Run python @('-I', 'scripts/checks/check_assets.py', '--self-test')
     Run cargo @('fmt', '--all', '--', '--check')
     Run cargo @('clippy', '--locked', '--all-targets', '--', '-D', 'warnings')
     Run cargo @('test', '--locked')
-    Run cmake @('-S', '.', '-B', 'build-win-fixture', '-A', 'x64', '-DVOICETYPE_FIXTURE=ON')
-    Run cmake @('--build', 'build-win-fixture', '--config', 'Release', '--target', 'check-win-session')
+    Run cmake @('-S', '.', '-B', 'build-win-fixture', '-A', 'x64', '-DVOICETYPE_FIXTURE=ON', $prefix)
+    Run cmake @('--build', 'build-win-fixture', '--config', 'Release', '--target', 'check-win-session', 'check-skins', 'voicetype-win-fixture')
     Run python @('-B', '-O', 'scripts/check_win_core.py', 'build-win-fixture/Release/check-win-session.exe')
-    # M3: run check-skins.exe here with QT_QPA_PLATFORM=offscreen.
+    $env:QT_QPA_PLATFORM = 'offscreen'
+    Run '.\build-win-fixture\Release\check-skins.exe' @()
+    Run cmake @('-S', '.', '-B', 'build-win-release', '-A', 'x64', '-DVOICETYPE_FIXTURE=OFF', $prefix)
+    Run cmake @('--build', 'build-win-release', '--config', 'Release', '--target', 'voicetype-win')
+    foreach ($variant in 'fixture', 'release') {
+        $app = if ($variant -eq 'fixture') { 'voicetype-win-fixture' } else { 'voicetype-win' }
+        $exe = Resolve-Path "build-win-$variant/Release/$app.exe"
+        $image = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.Path))
+        if ($image.Contains('VT_OFFLINE_FIXTURE') -ne ($variant -eq 'fixture')) {
+            throw "Unexpected VT_OFFLINE_FIXTURE marker in $app.exe"
+        }
+    }
     Write-Host 'PASS: Windows offline gate (no live microphone, desktop injection or paid calls)'
 } finally {
     $env:CARGO_NET_OFFLINE = $previous
+    $env:PATH = $oldPath
+    $env:QT_QPA_PLATFORM = $oldPlatform
     Pop-Location
 }

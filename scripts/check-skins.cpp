@@ -15,6 +15,10 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#ifdef Q_OS_WIN
+#include "../windows/win_secfile.h"
+#include <QProcess>
+#endif
 
 int main(int argc, char **argv) {
   QTemporaryDir dir;
@@ -28,13 +32,20 @@ int main(int argc, char **argv) {
   outputs.close();
   qunsetenv("QT_SCALE_FACTOR");
   qunsetenv("QT_SCREEN_SCALE_FACTORS");
-  qputenv("QT_QPA_PLATFORM",
-          "offscreen:configfile=" + outputs.fileName().toUtf8());
+  const auto originalPath = QDir::currentPath();
+  if (!QDir::setCurrent(dir.path()))
+    qFatal("Cannot enter temporary directory");
+  qputenv("QT_QPA_PLATFORM", "offscreen:configfile=screens.conf");
   QApplication app(argc, argv);
+  if (!QDir::setCurrent(originalPath))
+    qFatal("Cannot restore working directory");
   const auto ini = dir.filePath("settings.ini");
   QSettings settings(ini, QSettings::IniFormat);
   settings.setValue("position", QPoint(7, 9));
-  SkinPicker picker(settings, dir.path());
+  const auto themes = dir.filePath("themes");
+  if (!QDir().mkpath(themes))
+    qFatal("Cannot create isolated theme directory");
+  SkinPicker picker(settings, themes);
   auto *list = picker.findChild<QListWidget *>();
   const auto builtins = QDir(":/themes").entryList({"*.json"});
   if (!list || builtins.size() < 3 || list->count() != builtins.size() ||
@@ -90,7 +101,7 @@ int main(int argc, char **argv) {
   skin["name"] = "本地测试";
   skin["idle"] = "polish mic";
   skin["recording"] = "cancel wave timer mic";
-  const auto path = dir.filePath("classic.json");
+  const auto path = themes + "/classic.json";
   auto save = [&] {
     QFile file(path);
     const auto data = QJsonDocument(skin).toJson();
@@ -105,7 +116,7 @@ int main(int argc, char **argv) {
   list->itemClicked(list->item(builtins.size()));
   settings.sync();
   QSettings restored(ini, QSettings::IniFormat);
-  SkinPicker restarted(restored, dir.path());
+  SkinPicker restarted(restored, themes);
   view.notice = "已纠错";
   auto idle = restarted.current().layout(view);
   if (idle.mic.width() != 40 || idle.polish.width() != 37 ||
@@ -126,10 +137,13 @@ int main(int argc, char **argv) {
       list->count() != builtins.size())
     qFatal("A missing cancel control must trigger fallback");
 
-  // Exercise unified SettingsDialog round-trip (Fcitx INI + asr.json + ark.json + 0600 perms).
-  if (SettingsDialog::normalizePolishEndpoint("openai_chat", "https://api.example/v1/") !=
+  // Exercise unified SettingsDialog round-trip (Fcitx INI + asr.json + ark.json
+  // + 0600 perms).
+  if (SettingsDialog::normalizePolishEndpoint("openai_chat",
+                                              "https://api.example/v1/") !=
           "https://api.example/v1/chat/completions" ||
-      SettingsDialog::normalizePolishEndpoint("anthropic_messages", "https://claude.example") !=
+      SettingsDialog::normalizePolishEndpoint("anthropic_messages",
+                                              "https://claude.example") !=
           "https://claude.example/v1/messages")
     qFatal("Unexpected polish endpoint normalization");
 
@@ -138,6 +152,7 @@ int main(int argc, char **argv) {
     qFatal("Cannot create isolated config directory");
   const QString voiceDir = cfgRoot.filePath("VoiceType");
   const QString fcitxIni = cfgRoot.filePath("fcitx5/conf/voicetype.conf");
+#ifndef Q_OS_WIN
   QDir().mkpath(voiceDir);
   QDir().mkpath(QFileInfo(fcitxIni).absolutePath());
   {
@@ -159,7 +174,8 @@ int main(int argc, char **argv) {
   auto *setActiveBtn = dlg.findChild<QPushButton *>("setActiveProfileBtn");
   if (!profileList || !setActiveBtn || profileList->count() != 3)
     qFatal("Expected 3 starter polish profiles");
-  // Switch to Anthropic instance (index 2), set its own key/model, and activate it without clobbering VolcEngine.
+  // Switch to Anthropic instance (index 2), set its own key/model, and activate
+  // it without clobbering VolcEngine.
   profileList->setCurrentRow(2);
   auto edits = dlg.findChildren<QLineEdit *>();
   QLineEdit *keyEdit = nullptr;
@@ -182,13 +198,15 @@ int main(int argc, char **argv) {
   if (!savedArk.open(QIODevice::ReadOnly))
     qFatal("Missing saved ark.json");
   if ((QFileInfo(savedArk).permissions() &
-       (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther)) != 0)
+       (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther |
+        QFile::WriteOther)) != 0)
     qFatal("ark.json must stay 0600");
   const auto arkDoc = QJsonDocument::fromJson(savedArk.readAll()).object();
   const auto profiles = arkDoc["profiles"].toArray();
   if (arkDoc["active_profile"].toString() != "anthropic_messages" ||
       profiles.size() != 3)
-    qFatal("ark.json did not persist active_profile and multi-instance profiles");
+    qFatal(
+        "ark.json did not persist active_profile and multi-instance profiles");
   const auto volcObj = profiles.at(0).toObject();
   const auto antObj = profiles.at(2).toObject();
   if (volcObj["api_key"].toString() != "old-key" ||
@@ -197,8 +215,10 @@ int main(int argc, char **argv) {
       antObj["model"].toString() != "claude-sonnet-4-5")
     qFatal("Multi-instance save lost or clobbered per-provider credentials");
 
-  // Reopen multi-profile ark.json, test ComparePage clear, quick-menu helpers, and adding a 4th profile.
-  RecentComparison sample{"润色完成 · 0.88 秒", "识别蓝图原文", "润色后上屏文字"};
+  // Reopen multi-profile ark.json, test ComparePage clear, quick-menu helpers,
+  // and adding a 4th profile.
+  RecentComparison sample{"润色完成 · 0.88 秒", "识别蓝图原文",
+                          "润色后上屏文字"};
   SettingsDialog dlg2(settings, voiceDir, fcitxIni, true, sample);
   bool cleared = false;
   QObject::connect(&dlg2, &SettingsDialog::comparisonCleared,
@@ -215,7 +235,8 @@ int main(int argc, char **argv) {
 
   dlg2.selectPage(SettingsDialog::PolishPage);
   auto *profileList2 = dlg2.findChild<QListWidget *>("profileList");
-  if (!profileList2 || profileList2->count() != 3 || profileList2->currentRow() != 2)
+  if (!profileList2 || profileList2->count() != 3 ||
+      profileList2->currentRow() != 2)
     qFatal("Reloading multi-profile ark.json did not restore active profile");
   for (auto *btn : dlg2.findChildren<QPushButton *>()) {
     if (btn->text() == "+ 新建实例") {
@@ -227,17 +248,23 @@ int main(int argc, char **argv) {
     qFatal("Adding custom polish instance failed");
   QFile savedArk2(voiceDir + "/ark.json");
   if (!savedArk2.open(QIODevice::ReadOnly) ||
-      QJsonDocument::fromJson(savedArk2.readAll()).object()["profiles"].toArray().size() != 4)
+      QJsonDocument::fromJson(savedArk2.readAll())
+              .object()["profiles"]
+              .toArray()
+              .size() != 4)
     qFatal("Second multi-instance save did not persist all 4 profiles");
 
-  // Exercise quick-menu helpers: switch active polish profile, toggle wordbook preserving words + 0600, and reject invalid/symlink inputs.
+  // Exercise quick-menu helpers: switch active polish profile, toggle wordbook
+  // preserving words + 0600, and reject invalid/symlink inputs.
   QString helperErr;
   if (SettingsDialog::switchActivePolishProfile(voiceDir, "", helperErr))
     qFatal("Empty profileId must be rejected");
-  if (!SettingsDialog::switchActivePolishProfile(voiceDir, "volc_ark", helperErr))
+  if (!SettingsDialog::switchActivePolishProfile(voiceDir, "volc_ark",
+                                                 helperErr))
     qFatal("switchActivePolishProfile failed");
   if ((QFileInfo(voiceDir + "/ark.json").permissions() &
-       (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther)) != 0)
+       (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther |
+        QFile::WriteOther)) != 0)
     qFatal("switchActivePolishProfile must preserve 0600");
   const auto quickList = SettingsDialog::readQuickProfiles(voiceDir);
   if (quickList.size() != 4 || !quickList[0].active || quickList[2].active ||
@@ -252,19 +279,30 @@ int main(int argc, char **argv) {
     wb.write(R"({"enabled":true,"words":{"蓝图":"Blue"}})");
   }
   if (!SettingsDialog::toggleWordBookEnabled(voiceDir, false, helperErr) ||
-      SettingsDialog::readWordBookEnabled(voiceDir) != std::optional<bool>(false))
+      SettingsDialog::readWordBookEnabled(voiceDir) !=
+          std::optional<bool>(false))
     qFatal("toggleWordBookEnabled failed");
   {
     QFile wb(voiceDir + "/corrections.json");
     if (!wb.open(QIODevice::ReadOnly))
       qFatal("Cannot read toggled corrections.json");
     if ((QFileInfo(wb).permissions() &
-         (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther)) != 0)
+         (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther |
+          QFile::WriteOther)) != 0)
       qFatal("toggleWordBookEnabled must preserve 0600");
     const auto wbObj = QJsonDocument::fromJson(wb.readAll()).object();
     if (wbObj["words"].toObject()["蓝图"].toString() != "Blue")
       qFatal("toggleWordBookEnabled lost existing wordbook entries");
   }
+  SettingsDialog migrate(settings, voiceDir, fcitxIni, true);
+  const auto legacyDir = cfgRoot.filePath("legacy-export");
+  if (!migrate.exportConfig(legacyDir + "/config.json", helperErr) ||
+      VoiceConfig(legacyDir)
+              .root.value("asr")
+              .toObject()["volcengine"]
+              .toObject()["ark_api_key"] != "ark-seed" ||
+      QFileInfo::exists(voiceDir + "/config.json"))
+    qFatal("Legacy export lost key or switched modes");
   // Corrupted non-string wordbook value must be rejected without overwrite.
   {
     QFile wb(voiceDir + "/corrections.json");
@@ -281,14 +319,16 @@ int main(int argc, char **argv) {
     qFatal("Cannot create symlink test dir");
   if (!QFile::link(voiceDir + "/ark.json", symDir.filePath("ark.json")) ||
       !SettingsDialog::readQuickProfiles(symDir.path()).isEmpty() ||
-      SettingsDialog::switchActivePolishProfile(symDir.path(), "volc_ark", helperErr))
+      SettingsDialog::switchActivePolishProfile(symDir.path(), "volc_ark",
+                                                helperErr))
     qFatal("Symlink ark.json must be rejected");
 
   QFile savedAsr(voiceDir + "/asr.json");
   if (!savedAsr.open(QIODevice::ReadOnly))
     qFatal("Missing saved asr.json");
   if ((QFileInfo(savedAsr).permissions() &
-       (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther)) != 0)
+       (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther |
+        QFile::WriteOther)) != 0)
     qFatal("asr.json must stay 0600");
   const auto asrDoc = QJsonDocument::fromJson(savedAsr.readAll()).object();
   if (asrDoc["provider"].toString() != "volcengine" ||
@@ -302,6 +342,158 @@ int main(int argc, char **argv) {
   const QString iniText = QString::fromUtf8(savedIni.readAll());
   if (!iniText.contains("ArkApiKey=ark-seed") || !iniText.contains("0=F8"))
     qFatal("Fcitx INI round-trip lost existing credentials or hotkey");
+
+#endif
+  // No legacy settings may be read, mixed into or changed by this path.
+  const auto file = voiceDir + "/config.json";
+  const auto key = QStringLiteral("Ctrl+Alt+Space");
+  QString problem;
+  auto initial = QJsonDocument::fromJson(R"({
+    "schema_version":1,
+    "general":{"hotkey":"Ctrl+Alt+Space","audio_device":"Test microphone",
+               "audio_pre_roll":true,"injection_mode":"clipboard","hotwords":["VoiceType"]},
+    "asr":{"volcengine":{"plan_url":"wss://example.invalid","ark_api_key":""}},
+    "polish":{"active_profile":"a","profiles":[
+      {"id":"a","model":"mock","api_key":"first","thinking_budget":0},
+      {"id":"b","protocol":"anthropic_messages","model":"mock-2","api_key":"second","thinking_budget":3072}]},
+    "corrections":{"words":{"蓝图":"Blue"}},
+    "ui":{"skin":"jade","settings_theme":"dark"}
+  })")
+                     .object();
+  auto seed = [&](const QByteArray &data) {
+#ifdef Q_OS_WIN
+    std::string reason;
+    if (!vt::writePrivateFileAtomic(file.toStdWString(), data.toStdString(),
+                                    reason))
+      qFatal("Cannot write private test configuration");
+#else
+    QFile f(file);
+    if (!f.open(QIODevice::WriteOnly) ||
+        !f.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+        f.write(data) != data.size())
+      qFatal("Cannot seed private configuration");
+#endif
+  };
+  seed(QJsonDocument(initial).toJson());
+  if (SettingsDialog::readPolishEnabled(voiceDir) !=
+          std::optional<bool>(false) ||
+      SettingsDialog::readWordBookEnabled(voiceDir) !=
+          std::optional<bool>(false))
+    qFatal("Absent unified switches must be off");
+  SettingsDialog unified(settings, voiceDir, fcitxIni, true);
+  auto *instances = unified.findChild<QListWidget *>("profileList");
+  auto *skins = unified.findChild<QListWidget *>("skinList");
+  if (!instances || instances->count() != 2 || !skins ||
+      !skins->currentItem() ||
+      skins->currentItem()->data(Qt::UserRole) != "builtin/jade.json")
+    qFatal("Failed to restore unified profiles or skin");
+#ifdef Q_OS_WIN
+  auto *preRoll = unified.findChild<QCheckBox *>("audioPreRoll");
+  auto *injection = unified.findChild<QComboBox *>("injectionMode");
+  auto *devices = unified.findChild<QComboBox *>("audioDevice");
+  auto *hotkey = unified.findChild<QLineEdit *>("hotkey");
+  const auto parsed = VoiceConfig::hotkey(key);
+  if (!parsed || parsed->modifiers != (MOD_CONTROL | MOD_ALT) ||
+      parsed->key != VK_SPACE || !preRoll || !preRoll->isChecked() ||
+      !injection || injection->currentData() != "clipboard" || !devices ||
+      devices->currentText() != "Test microphone" || !hotkey ||
+      hotkey->text() != key)
+    qFatal("Missing Windows settings or wrong hotkey");
+  hotkey->setText("Ctrl+Ctrl+F8");
+  if (unified.saveAll() || VoiceConfig(voiceDir).root != initial)
+    qFatal("Malformed hotkey overwrote settings");
+  hotkey->setText(key);
+#endif
+  if (!unified.saveAll() ||
+      !SettingsDialog::togglePolishEnabled(voiceDir, true, problem) ||
+      !SettingsDialog::toggleWordBookEnabled(voiceDir, true, problem) ||
+      !SettingsDialog::switchActivePolishProfile(voiceDir, "b", problem) ||
+      unified.saveAll())
+    qFatal("Unified save, quick switch or stale write protection failed");
+  const VoiceConfig saved(voiceDir);
+  const auto general = saved.root["general"].toObject();
+  const auto polish = saved.root["polish"].toObject();
+  const auto book = saved.root["corrections"].toObject();
+  const auto savedProfiles = polish["profiles"].toArray();
+  const auto volc = saved.root["asr"].toObject()["volcengine"].toObject();
+  if (!saved.error.isEmpty() || !polish["enabled"].toBool() ||
+      !book["enabled"].toBool() || book["words"].toObject()["蓝图"] != "Blue" ||
+      polish["active_profile"] != "b" || savedProfiles.size() != 2 ||
+      savedProfiles[0].toObject()["thinking_budget"].toInt(-1) != 0 ||
+      savedProfiles[1].toObject()["thinking_budget"].toInt() != 3072 ||
+      savedProfiles[0].toObject()["api_key"] != "first" ||
+      savedProfiles[1].toObject()["api_key"] != "second" ||
+      general["hotkey"] != key ||
+      general["audio_device"] != "Test microphone" ||
+      !general["audio_pre_roll"].toBool() ||
+      general["injection_mode"] != "clipboard" ||
+      !volc["ark_api_key"].toString().isEmpty() ||
+      volc["plan_url"] != "wss://example.invalid" ||
+      general["hotwords"].toArray() != QJsonArray{"VoiceType"})
+    qFatal("Unified round-trip mixed sources or lost settings");
+  const auto transfer = cfgRoot.filePath("config.json");
+  SettingsDialog exporter(settings, voiceDir, fcitxIni, true);
+  if (!exporter.exportConfig(transfer, problem))
+    qFatal("Export failed");
+  const auto destination = cfgRoot.filePath("target");
+  SettingsDialog importer(settings, destination,
+                          cfgRoot.filePath("missing.ini"), true);
+  if (!importer.importConfig(transfer, problem) ||
+      VoiceConfig(destination).root != saved.root)
+    qFatal("Import changed the exported document");
+  auto reject = [&] {
+    SettingsDialog broken(settings, voiceDir, fcitxIni, false);
+    if (VoiceConfig(voiceDir).error.isEmpty() || broken.saveAll() ||
+        broken.importConfig(transfer, problem) ||
+        SettingsDialog::togglePolishEnabled(voiceDir, true, problem) ||
+        SettingsDialog::toggleWordBookEnabled(voiceDir, true, problem) ||
+        SettingsDialog::switchActivePolishProfile(voiceDir, "a", problem))
+      qFatal("Unsafe or malformed single-file configuration was not rejected");
+  };
+  for (const auto *invalid :
+       {"{", R"({"schema_version":2})",
+        R"({"schema_version":1,"polish":{"enabled":"false"}})",
+        R"({"schema_version":1,"corrections":{"words":{"a":2}}})"}) {
+    seed(invalid);
+    reject();
+  }
+  seed(QJsonDocument(initial).toJson());
+#ifdef Q_OS_WIN
+  std::string reason;
+  if (!vt::verifyPrivateFile(transfer.toStdWString(), reason) ||
+      !vt::verifyPrivateFile(file.toStdWString(), reason))
+    qFatal("Export is not private");
+  const auto junction = cfgRoot.filePath("junction");
+  if (QProcess::execute("cmd.exe", {"/D", "/C", "mklink", "/J",
+                                    QDir::toNativeSeparators(junction),
+                                    QDir::toNativeSeparators(voiceDir)}) != 0 ||
+      VoiceConfig(junction).error.isEmpty() ||
+      SettingsDialog::togglePolishEnabled(junction, true, problem) ||
+      !RemoveDirectoryW(junction.toStdWString().c_str()))
+    qFatal("Junction was not rejected");
+  if (QProcess::execute("icacls.exe", {QDir::toNativeSeparators(file), "/grant",
+                                       "*S-1-1-0:R"}) != 0)
+    qFatal("Cannot create a nonprivate DACL");
+  reject();
+#else
+  if (QFileInfo(transfer).permissions() &
+          (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther |
+           QFile::WriteOther) ||
+      !QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner |
+                                       QFile::ReadOther))
+    qFatal("Unexpected export permissions");
+  reject();
+  if (!QFile::remove(file) || !QFile::link(transfer, file))
+    qFatal("Cannot seed symlink");
+  reject();
+  savedIni.seek(0);
+  QFile legacy(voiceDir + "/corrections.json");
+  if (savedIni.readAll() != iniText.toUtf8() ||
+      !legacy.open(QIODevice::ReadOnly) ||
+      legacy.readAll() != R"({"enabled":true,"words":{"a":123}})" ||
+      QFile::exists(voiceDir + "/polish.enabled"))
+    qFatal("Single-file mode modified legacy data");
+#endif
 
   qInfo(
       "PASS: dual-screen drag geometry, skin previews, layout, selection, "

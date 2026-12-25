@@ -1,14 +1,37 @@
 #include "settingsdialog.h"
 #include "skin.h"
+#ifdef _MSC_VER
+// The legacy WordBook widget uses local 'data' variables like QWidget::data.
+#pragma warning(push)
+#pragma warning(disable : 4458)
+#endif
 #include "wordbook.h"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 #include <QAbstractButton>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QScopeGuard>
+#ifndef Q_OS_WIN
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include "windows/win_secfile.h"
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
+
+// Requires DEFINE_PROPERTYKEY from mmdeviceapi.h via propsys.h.
+#include <functiondiscoverykeys_devpkey.h>
+#endif
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -46,10 +69,8 @@ namespace {
 
 constexpr auto kDefaultArkUrl =
     "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
-constexpr auto kDefaultOpenAiUrl =
-    "https://api.openai.com/v1/chat/completions";
-constexpr auto kDefaultAnthropicUrl =
-    "https://api.anthropic.com/v1/messages";
+constexpr auto kDefaultOpenAiUrl = "https://api.openai.com/v1/chat/completions";
+constexpr auto kDefaultAnthropicUrl = "https://api.anthropic.com/v1/messages";
 constexpr auto kDefaultVolcPlanUrl =
     "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async";
 constexpr auto kDefaultVolcSpeechUrl =
@@ -57,11 +78,14 @@ constexpr auto kDefaultVolcSpeechUrl =
 constexpr auto kDefaultVolcResV2 = "volc.seedasr.sauc.duration";
 constexpr auto kDefaultVolcResV1 = "volc.bigasr.sauc.duration";
 
+#ifndef Q_OS_WIN
 QString sanitizeSingleLine(QString s) {
   s.replace('\r', ' ');
   s.replace('\n', ' ');
   return s.trimmed();
 }
+
+#endif
 
 QIcon makeNavIcon(int index, const QColor &color) {
   QPixmap pm(36, 36);
@@ -212,20 +236,27 @@ QWidget *wrapScrollPage(QWidget *content) {
 
 } // namespace
 
+#ifdef Q_OS_WIN
+static const QString uiFonts = "'Segoe UI','Microsoft YaHei UI','Sans Serif'";
+static QStringList captureDevices();
+#else
+static const QString uiFonts = "'Inter','Noto Sans CJK SC','Sans Serif'";
+#endif
+
 SettingsDialog::SettingsDialog(QSettings &barSettings,
                                const QString &voiceConfigDir,
                                const QString &fcitxConfigPath,
                                bool pluginOnline,
-                               const RecentComparison &recent,
-                               QWidget *parent)
+                               const RecentComparison &recent, QWidget *parent)
     : QDialog(parent), settings(barSettings), configDir(voiceConfigDir),
-      fcitxPath(fcitxConfigPath), online(pluginOnline), recentCompare(recent) {
+      source(voiceConfigDir), fcitxPath(fcitxConfigPath), online(pluginOnline),
+      recentCompare(recent) {
   if (!configDir.endsWith('/'))
     configDir += '/';
   setWindowTitle("VoiceType · 语音输入设置");
   resize(920, 650);
   setMinimumSize(780, 560);
-  themeMode = settings.value("settingsTheme", "auto").toString();
+  themeMode = source.theme(settings);
   if (themeMode != "light" && themeMode != "dark")
     themeMode = "auto";
   buildUi();
@@ -233,13 +264,85 @@ SettingsDialog::SettingsDialog(QSettings &barSettings,
   loadAll();
 }
 
-bool SettingsDialog::resolveDarkTheme(const QSettings &barSettings) {
-  const QString mode = barSettings.value("settingsTheme", "auto").toString();
-  if (mode == "dark")
-    return true;
-  if (mode == "light")
-    return false;
-  return QApplication::palette().color(QPalette::Window).lightness() < 128;
+QString SettingsDialog::quickMenuStyle(const VoiceConfig &config,
+                                       const QSettings &settings) {
+  const auto mode = config.theme(settings);
+  const bool dark =
+      mode == "dark" ||
+      (mode != "light" &&
+       QApplication::palette().color(QPalette::Window).lightness() < 128);
+  const QString bg = dark ? "#161920" : "#ffffff";
+  const QString border = dark ? "#2a303d" : "#e2e6ec";
+  const QString divider = dark ? "#232834" : "#eef0f4";
+  const QString text = dark ? "#f4f4f5" : "#18181b";
+  const QString muted = dark ? "#9ca3af" : "#64748b";
+  const QString hover = dark ? "#212734" : "#f3f5f8";
+  const QString accent = dark ? "#3b82f6" : "#2563eb";
+  const QString accentSoft = dark ? "#172554" : "#eff6ff";
+  const QString readyBg = dark ? "#052e16" : "#ecfdf5";
+  const QString readyText = dark ? "#4ade80" : "#047857";
+  const QString offBg = dark ? "#242936" : "#f1f5f9";
+
+  return QStringLiteral(
+             "QFrame#quickCard{background:%1;border:1px solid "
+             "%2;border-radius:12px;}"
+             "QLabel{color:%4;background:transparent;font-family:%13;font-size:"
+             "12.5px;}"
+             "QLabel#menuTitle{font-size:13px;font-weight:600;}"
+             "QLabel[muted=\"true\"]{color:%5;font-size:11.5px;}"
+             "QLabel[section=\"true\"]{color:%5;font-size:11px;font-weight:600;"
+             "padding:2px 6px;}"
+             "QLabel[pill=\"on\"]{background:%9;color:%10;border-radius:8px;"
+             "padding:1px 7px;font-size:11px;font-weight:600;}"
+             "QLabel[pill=\"off\"]{background:%11;color:%5;border-radius:8px;"
+             "padding:1px 7px;font-size:11px;}"
+             "QFrame#divider{background:%3;max-height:1px;min-height:1px;"
+             "border:0;}"
+             "QPushButton[menuRow=\"true\"]{background:transparent;color:%4;"
+             "border:0;border-radius:8px;padding:6px "
+             "8px;text-align:left;font-size:12.5px;}"
+             "QPushButton[menuRow=\"true\"]:hover{background:%6;}"
+             "QPushButton[menuRow=\"true\"][active=\"true\"]{background:%8;"
+             "color:%7;font-weight:600;}"
+             "QPushButton#closeBtn{background:transparent;color:%5;border:0;"
+             "border-radius:6px;padding:2px 6px;font-size:13px;}"
+             "QPushButton#closeBtn:hover{background:%6;color:%4;}"
+             "QPushButton#openSettingsBtn{background:%7;color:#ffffff;border:0;"
+             "border-radius:8px;padding:7px "
+             "12px;font-size:12.5px;font-weight:600;}"
+             "QPushButton#openSettingsBtn:hover{background:%12;}")
+      .arg(bg, border, divider, text, muted, hover, accent, accentSoft, readyBg)
+      .arg(readyText, offBg, dark ? "#60a5fa" : "#1d4ed8", uiFonts);
+}
+
+RecentComparison RecentComparison::fromDelivery(const QString &raw,
+                                                const QString &text,
+                                                const QString &reason,
+                                                quint64 ms) {
+  RecentComparison recent;
+  static const QHash<QString, QString> labels{
+      {"edited", "润色完成"},     {"unchanged", "原文无需修改"},
+      {"skipped", "跳过润色"},    {"raw", "原文模式"},
+      {"draft", "仅收到草稿"},    {"timeout", "润色超时"},
+      {"rejected", "未通过检查"}, {"config", "配置异常"},
+      {"api", "接口异常"}};
+  recent.raw = raw;
+  recent.committed = text;
+  const bool corrected = reason.startsWith("corrected:");
+  const auto result = reason.section(':', -1);
+  recent.summary = labels.value(result, "已用原文");
+  if (corrected) {
+    recent.summary = result == "raw" || result == "unchanged"
+                         ? "错词已纠正"
+                         : "已纠错 · " + recent.summary;
+  }
+  if (result != "raw" && result != "draft") {
+    if (!corrected && result != "edited" && result != "unchanged")
+      recent.summary += " · 已用原文";
+    recent.summary +=
+        QString(" · %1 秒").arg(static_cast<double>(ms) / 1000.0, 0, 'f', 2);
+  }
+  return recent;
 }
 
 void SettingsDialog::setRecentComparison(const RecentComparison &recent) {
@@ -353,19 +456,19 @@ void SettingsDialog::buildUi() {
 
   static const std::pair<const char *, const char *> headers[] = {
       {"常规与听写",
-       "配置触发快捷键、麦克风设备、专业热词与识别上下文，保存后自动重载 "
-       "Fcitx5 插件"},
+       "配置触发快捷键、麦克风设备、专业热词与识别上下文，保存后自动重载"},
       {"语音识别 (ASR)",
-       "选择流式语音识别引擎并管理服务商密钥；当前默认使用火山引擎豆包流式识别"},
+       "选择流式语音识别引擎并管理服务商密钥；当前默认使用火"
+       "山引擎豆包流式识别"},
       {"AI 文本润色",
        "支持火山方舟、OpenAI Chat Completions 与 Anthropic Messages "
        "协议，可接入思考链推理模型"},
       {"个人错词本",
        "针对常被误识别的专有名词进行本地纠错，并在开启润色时附带为上下文参考"},
       {"听写对比",
-       "对照最近一次语音识别原文与实际上屏文字（仅存内存），拖选错词可一键加入错词本"},
-      {"外观与皮肤",
-       "实时预览并切换桌面悬浮条皮肤，查看常用听写操作说明"},
+       "对照最近一次语音识别原文与实际上屏文字（仅存内存），拖选错"
+       "词可一键加入错词本"},
+      {"外观与皮肤", "实时预览并切换桌面悬浮条皮肤，查看常用听写操作说明"},
   };
   connect(navList, &QListWidget::currentRowChanged, this, [this](int row) {
     if (row < 0 || row >= pageStack->count())
@@ -395,8 +498,12 @@ QWidget *SettingsDialog::buildSidebar() {
   brandText->setSpacing(1);
   auto *name = new QLabel("VoiceType");
   name->setObjectName("brandName");
+#ifdef Q_OS_WIN
+  auto *status = new QLabel(online ? "● 语音输入就绪" : "○ 请检查语音配置");
+#else
   auto *status =
       new QLabel(online ? "● 插件已连接" : "○ 插件未连接（仍可编辑配置）");
+#endif
   status->setProperty("statusOnline", online);
   status->setObjectName("brandStatus");
   brandText->addWidget(name);
@@ -436,9 +543,8 @@ QWidget *SettingsDialog::buildSidebar() {
     const char *id;
     const char *label;
   };
-  for (const auto &opt :
-       {ThemeOpt{"auto", "自动"}, ThemeOpt{"light", "浅色"},
-        ThemeOpt{"dark", "深色"}}) {
+  for (const auto &opt : {ThemeOpt{"auto", "自动"}, ThemeOpt{"light", "浅色"},
+                          ThemeOpt{"dark", "深色"}}) {
     auto *btn = new QPushButton(QString::fromUtf8(opt.label));
     btn->setCheckable(true);
     btn->setCursor(Qt::PointingHandCursor);
@@ -448,11 +554,19 @@ QWidget *SettingsDialog::buildSidebar() {
       btn->setChecked(true);
     themeGroup->addButton(btn);
     segLayout->addWidget(btn);
-    connect(btn, &QPushButton::clicked, this, [this, id = QString::fromLatin1(opt.id)] {
-      themeMode = id;
-      settings.setValue("settingsTheme", themeMode);
-      applyTheme(themeMode);
-    });
+    connect(btn, &QPushButton::clicked, this,
+            [this, id = QString::fromLatin1(opt.id)] {
+              QString error;
+              if (!source.setUi(settings, "settings_theme", id, error)) {
+                setFeedback(error, "error");
+                for (auto *button : themeGroup->buttons())
+                  if (button->property("themeId").toString() == themeMode)
+                    button->setChecked(true);
+                return;
+              }
+              themeMode = id;
+              applyTheme(themeMode);
+            });
   }
   layout->addWidget(seg);
 
@@ -530,14 +644,31 @@ QWidget *SettingsDialog::buildGeneralPage() {
   auto *hotkeyBox = new QVBoxLayout;
   hotkeyBox->setSpacing(6);
   hotkeyEdit = new QLineEdit;
+  hotkeyEdit->setObjectName("hotkey");
+#ifdef Q_OS_WIN
+  hotkeyEdit->setPlaceholderText("F1–F24、单键或组合键，例如 Ctrl+Alt+Space");
+  auto *keyError =
+      new QLabel("请填写有效快捷键，例如 F8、Alt_R 或 Ctrl+Shift+K");
+  keyError->setProperty("badgeKind", "planned");
+  connect(hotkeyEdit, &QLineEdit::textChanged, this,
+          [keyError](const QString &text) {
+            keyError->setVisible(!VoiceConfig::hotkey(text));
+          });
+#else
   hotkeyEdit->setPlaceholderText("例如：F8 或 Alt_R（多个键用逗号分隔）");
+#endif
   hotkeyBox->addWidget(hotkeyEdit);
   auto *presetRow = new QHBoxLayout;
   presetRow->setSpacing(6);
   auto *presetLbl = new QLabel("常用快捷键：");
   presetLbl->setProperty("mutedText", true);
   presetRow->addWidget(presetLbl);
+#ifdef Q_OS_WIN
+  hotkeyBox->addWidget(keyError);
+  for (const auto *key : {"F8", "F9", "Ctrl+Alt+Space", "Alt_R"}) {
+#else
   for (const auto *key : {"Alt_R", "F8", "F9", "Super_R"}) {
+#endif
     auto *chip = new QPushButton(QString::fromLatin1(key));
     chip->setProperty("chipBtn", true);
     chip->setCursor(Qt::PointingHandCursor);
@@ -549,10 +680,35 @@ QWidget *SettingsDialog::buildGeneralPage() {
   hotkeyBox->addLayout(presetRow);
   form->addRow("听写快捷键", hotkeyBox);
 
+#ifdef Q_OS_WIN
+  audioDevices = new QComboBox;
+  audioDevices->setObjectName("audioDevice");
+  audioDevices->setEditable(true);
+  audioDevices->setInsertPolicy(QComboBox::NoInsert);
+  audioDevices->addItem("系统默认设备");
+  audioDevices->addItems(captureDevices());
+  form->addRow("音频输入设备", audioDevices);
+  preRoll = new QCheckBox("常驻预录 500 ms（蓝牙耳机建议关闭）");
+  preRoll->setObjectName("audioPreRoll");
+  form->addRow("麦克风采集", preRoll);
+  injectionMode = new QComboBox;
+  injectionMode->setObjectName("injectionMode");
+  injectionMode->addItem("Unicode 直输（不使用剪贴板）", "unicode");
+  injectionMode->addItem("剪贴板安全粘贴", "clipboard");
+  form->addRow("文本输入方式", injectionMode);
+#else
   audioDeviceEdit = new QLineEdit;
   audioDeviceEdit->setPlaceholderText(
       "留空自动选择（优先 pipewire，其次系统默认麦克风）");
   form->addRow("音频输入设备", audioDeviceEdit);
+  if (source.unified()) {
+    hotkeyEdit->setReadOnly(true);
+    audioDeviceEdit->setReadOnly(true);
+    for (int i = 0; i < presetRow->count(); ++i)
+      if (auto *w = presetRow->itemAt(i)->widget())
+        w->hide();
+  }
+#endif
   qobject_cast<QVBoxLayout *>(inputCard->layout())->addLayout(form);
   layout->addWidget(inputCard);
 
@@ -566,7 +722,8 @@ QWidget *SettingsDialog::buildGeneralPage() {
   hotwordsEdit = new QPlainTextEdit;
   hotwordsEdit->setFixedHeight(78);
   hotwordsEdit->setPlaceholderText(
-      "输入常见人名、产品名或技术词，用逗号或换行分隔，例如：Rust, Wayland, fcitx5");
+      "输入常见人名、产品名或技术词，用逗号或换行分隔，例如：Rust, Wayland, "
+      "fcitx5");
   ctxForm->addRow("专业热词", hotwordsEdit);
 
   contextEdit = new QLineEdit;
@@ -575,14 +732,57 @@ QWidget *SettingsDialog::buildGeneralPage() {
   qobject_cast<QVBoxLayout *>(ctxCard->layout())->addLayout(ctxForm);
   layout->addWidget(ctxCard);
 
-  auto *noteCard = makeCard();
+  auto *transfer = makeCard(
+      "配置迁移",
+      "导出文件包含明文密钥和错词本，请妥善保管。只导入可信来源的配置。");
+  auto *buttons = new QHBoxLayout;
+  auto *save = new QPushButton("导出配置 (config.json)");
+  auto *load = new QPushButton("导入配置 (config.json)");
+  for (auto *button : {save, load}) {
+    button->setObjectName("secondaryBtn");
+    buttons->addWidget(button);
+  }
+  qobject_cast<QVBoxLayout *>(transfer->layout())->addLayout(buttons);
+  connect(save, &QPushButton::clicked, this, [this] {
+    const auto path = QFileDialog::getSaveFileName(
+        this, "导出配置", "config.json", "JSON (*.json)");
+    if (path.isEmpty())
+      return;
+    QString error;
+    if (exportConfig(path, error))
+      setFeedback("配置已导出", "ok");
+    else
+      setFeedback(error, "error");
+  });
+  connect(load, &QPushButton::clicked, this, [this] {
+    const auto path =
+        QFileDialog::getOpenFileName(this, "导入配置", {}, "JSON (*.json)");
+    if (path.isEmpty() ||
+        QMessageBox::question(this, "导入配置",
+                              "将立即替换当前配置（包括服务地址、密钥和上传开关"
+                              "），并放弃未保存的编辑。确认导入？",
+                              QMessageBox::Yes | QMessageBox::No,
+                              QMessageBox::No) != QMessageBox::Yes)
+      return;
+    QString error;
+    if (importConfig(path, error))
+      accept();
+    else
+      setFeedback(error, "error");
+  });
+#ifndef Q_OS_WIN
   auto *note = new QLabel(
-      "兼容性说明：本页与 Fcitx5 配置文件（~/.config/fcitx5/conf/voicetype.conf）"
-      "实时同步，在 fcitx5-configtool 中修改同样有效。");
+      source.unified()
+          ? "单文件模式：本机快捷键与音频设备仍由 Fcitx5 管理，请在 "
+            "fcitx5-configtool 修改。"
+          : "导入后将使用 "
+            "config.json，原有分散文件保留。本机快捷键与音频设备仍由 Fcitx5 "
+            "管理。");
   note->setProperty("mutedText", true);
   note->setWordWrap(true);
-  noteCard->layout()->addWidget(note);
-  layout->addWidget(noteCard);
+  transfer->layout()->addWidget(note);
+#endif
+  layout->addWidget(transfer);
   layout->addStretch(1);
   return page;
 }
@@ -620,9 +820,9 @@ QWidget *SettingsDialog::buildAsrPage() {
   };
   for (int i = 0; i < 4; ++i) {
     const auto &p = providers[i];
-    auto *card = makeProviderCard(
-        QString::fromUtf8(p.title), QString::fromUtf8(p.badge), p.ready,
-        QString::fromUtf8(p.desc));
+    auto *card =
+        makeProviderCard(QString::fromUtf8(p.title), QString::fromUtf8(p.badge),
+                         p.ready, QString::fromUtf8(p.desc));
     card->setProperty("providerId", QString::fromLatin1(p.id));
     asrGroup->addButton(card, i);
     grid->addWidget(card, i / 2, i % 2);
@@ -646,23 +846,27 @@ QWidget *SettingsDialog::buildAsrPage() {
   asrStack = new QStackedWidget;
 
   // 0: VolcEngine
-  auto *volcCard = makeCard(
-      "火山引擎配置",
-      "填写任意一个密钥即可使用；同时填写时优先尝试火山方舟 Agent Plan（2.0），再回退豆包控制台（2.0 → 1.0）");
+  auto *volcCard =
+      makeCard("火山引擎配置",
+               "填写任意一个密钥即可使用；同时填写时优先尝试火山方舟 Agent "
+               "Plan（2.0），再回退豆包控制台（2.0 → 1.0）");
   auto *volcForm = new QFormLayout;
   volcForm->setSpacing(10);
   volcForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-  volcForm->addRow("方舟 Agent Plan Key",
-                   makeSecretInput(volcArkKeyEdit, "ark-...（推荐，2.0 套餐网关）"));
-  volcForm->addRow("豆包语音 Console Key",
-                   makeSecretInput(volcSpeechKeyEdit, "火山豆包语音控制台 API Key"));
+  volcForm->addRow(
+      "方舟 Agent Plan Key",
+      makeSecretInput(volcArkKeyEdit, "ark-...（推荐，2.0 套餐网关）"));
+  volcForm->addRow(
+      "豆包语音 Console Key",
+      makeSecretInput(volcSpeechKeyEdit, "火山豆包语音控制台 API Key"));
   auto *advLbl = new QLabel("高级网关覆写（可选，留空自动使用官方默认地址）");
   advLbl->setProperty("sectionMini", true);
   volcForm->addRow(advLbl);
   volcPlanUrlEdit = new QLineEdit;
   volcPlanUrlEdit->setPlaceholderText(QString::fromLatin1(kDefaultVolcPlanUrl));
   volcSpeechUrlEdit = new QLineEdit;
-  volcSpeechUrlEdit->setPlaceholderText(QString::fromLatin1(kDefaultVolcSpeechUrl));
+  volcSpeechUrlEdit->setPlaceholderText(
+      QString::fromLatin1(kDefaultVolcSpeechUrl));
   volcResV2Edit = new QLineEdit;
   volcResV2Edit->setPlaceholderText(QString::fromLatin1(kDefaultVolcResV2));
   volcResV1Edit = new QLineEdit;
@@ -675,9 +879,8 @@ QWidget *SettingsDialog::buildAsrPage() {
   asrStack->addWidget(volcCard);
 
   // 1: OpenAI Realtime (preset)
-  auto *oaiCard = makeCard(
-      "OpenAI Realtime 预置配置",
-      "凭据保存在 ~/.config/VoiceType/asr.json（0600 权限），适配器上线后直接生效");
+  auto *oaiCard = makeCard("OpenAI Realtime 预置配置",
+                           "凭据仅保存在本机配置中，适配器上线后直接生效");
   auto *oaiForm = new QFormLayout;
   oaiForm->setSpacing(10);
   oaiForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
@@ -756,14 +959,16 @@ QWidget *SettingsDialog::buildPolishPage() {
   layout->setContentsMargins(28, 20, 28, 24);
   layout->setSpacing(14);
 
-  auto *listCard = makeCard(
-      "润色开关与模型实例",
-      "可为不同协议/厂商分别保存独立的 API Key 与参数，互不覆盖；点击任一实例查看或编辑，并挑选一个作为当前实际使用的润色实例");
+  auto *listCard = makeCard("润色开关与模型实例",
+                            "可为不同协议/厂商分别保存独立的 API Key "
+                            "与参数，互不覆盖；点击任一实例查看或编辑，并挑选一"
+                            "个作为当前实际使用的润色实例");
   auto *listCardLayout = qobject_cast<QVBoxLayout *>(listCard->layout());
 
   auto *topBar = new QHBoxLayout;
   topBar->setSpacing(8);
-  polishEnabledCheck = new QCheckBox("启用 AI 文本润色（与悬浮条星星按钮同步）");
+  polishEnabledCheck =
+      new QCheckBox("启用 AI 文本润色（与悬浮条星星按钮同步）");
   addProfileBtn = new QPushButton("+ 新建实例");
   addProfileBtn->setObjectName("secondaryBtn");
   addProfileBtn->setCursor(Qt::PointingHandCursor);
@@ -798,15 +1003,16 @@ QWidget *SettingsDialog::buildPolishPage() {
   listCardLayout->addLayout(activeBar);
   layout->addWidget(listCard);
 
-  auto *mainCard = makeCard(
-      "实例连接与模型",
-      "正在编辑上方选中的实例；全部实例均保存在 ~/.config/VoiceType/ark.json（0600 权限）");
+  auto *mainCard =
+      makeCard("实例连接与模型",
+               "正在编辑上方选中的实例；每个实例单独保存模型、凭据和请求参数");
   auto *mainForm = new QFormLayout;
   mainForm->setSpacing(10);
   mainForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
   polishNameEdit = new QLineEdit;
-  polishNameEdit->setPlaceholderText("例如：火山方舟 · 豆包、OpenAI · o4-mini、Claude 思考");
+  polishNameEdit->setPlaceholderText(
+      "例如：火山方舟 · 豆包、OpenAI · o4-mini、Claude 思考");
   mainForm->addRow("实例名称", polishNameEdit);
 
   polishProtoCombo = new QComboBox;
@@ -839,7 +1045,8 @@ QWidget *SettingsDialog::buildPolishPage() {
   polishKeyToggleBtn->setCursor(Qt::PointingHandCursor);
   connect(polishKeyToggleBtn, &QPushButton::clicked, this, [this] {
     const bool hidden = polishApiKeyEdit->echoMode() == QLineEdit::Password;
-    polishApiKeyEdit->setEchoMode(hidden ? QLineEdit::Normal : QLineEdit::Password);
+    polishApiKeyEdit->setEchoMode(hidden ? QLineEdit::Normal
+                                         : QLineEdit::Password);
     polishKeyToggleBtn->setText(hidden ? "隐藏" : "显示");
   });
   keyRow->addWidget(polishApiKeyEdit, 1);
@@ -855,7 +1062,8 @@ QWidget *SettingsDialog::buildPolishPage() {
   testPolishBtn->setObjectName("secondaryBtn");
   testPolishBtn->setCursor(Qt::PointingHandCursor);
   testPolishBtn->setToolTip(
-      "点击后才会向当前编辑的实例发送一条简短测试文本，可能产生少量模型调用费用");
+      "点击后才会向当前编辑的实例发送一条简短测试文本，可能产生少量模型调用费"
+      "用");
   testPolishStatus = new QLabel("仅在手动点击时发送一条短句验证连通性");
   testPolishStatus->setProperty("mutedText", true);
   testPolishStatus->setWordWrap(true);
@@ -866,15 +1074,16 @@ QWidget *SettingsDialog::buildPolishPage() {
   qobject_cast<QVBoxLayout *>(mainCard->layout())->addLayout(mainForm);
   layout->addWidget(mainCard);
 
-  auto *reasonCard = makeCard(
-      "推理 / 思考链与超时控制",
-      "每个实例拥有独立的思考链与超时配置；启用思考链时建议将基础/上限超时适当调高");
+  auto *reasonCard = makeCard("推理 / 思考链与超时控制",
+                              "每个实例拥有独立的思考链与超时配置；启用思考链时"
+                              "建议将基础/上限超时适当调高");
   reasonForm = new QFormLayout;
   reasonForm->setSpacing(10);
   reasonForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
   polishThinkingCombo = new QComboBox;
-  polishThinkingCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  polishThinkingCombo->setSizePolicy(QSizePolicy::Expanding,
+                                     QSizePolicy::Fixed);
   reasonForm->addRow("思考链模式", polishThinkingCombo);
 
   effortRow = new QWidget;
@@ -882,7 +1091,8 @@ QWidget *SettingsDialog::buildPolishPage() {
   effortLayout->setContentsMargins(0, 0, 0, 0);
   polishEffortCombo = new QComboBox;
   polishEffortCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  polishEffortCombo->addItem("由服务端决定（不传 reasoning_effort）", "default");
+  polishEffortCombo->addItem("由服务端决定（不传 reasoning_effort）",
+                             "default");
   polishEffortCombo->addItem("极轻 (minimal)", "minimal");
   polishEffortCombo->addItem("低 (low，推荐语音润色)", "low");
   polishEffortCombo->addItem("中 (medium)", "medium");
@@ -894,7 +1104,7 @@ QWidget *SettingsDialog::buildPolishPage() {
   auto *budgetLayout = new QHBoxLayout(budgetRow);
   budgetLayout->setContentsMargins(0, 0, 0, 0);
   polishBudgetSpin = new QSpinBox;
-  polishBudgetSpin->setRange(1024, 32768);
+  polishBudgetSpin->setRange(source.unified() ? 0 : 1024, 32768);
   polishBudgetSpin->setSingleStep(512);
   polishBudgetSpin->setSuffix(" tokens");
   polishBudgetSpin->setValue(1024);
@@ -928,9 +1138,9 @@ QWidget *SettingsDialog::buildPolishPage() {
   qobject_cast<QVBoxLayout *>(reasonCard->layout())->addLayout(reasonForm);
   layout->addWidget(reasonCard);
 
-  auto *promptCard = makeCard(
-      "自定义系统提示词（可选）",
-      "留空则使用内置的中文口述校对提示词；热词与已启用的个人错词本仍会自动附加在末尾");
+  auto *promptCard = makeCard("自定义系统提示词（可选）",
+                              "留空则使用内置的中文口述校对提示词；热词与已启用"
+                              "的个人错词本仍会自动附加在末尾");
   auto *promptTop = new QHBoxLayout;
   promptTop->addStretch(1);
   auto *resetPromptBtn = new QPushButton("恢复默认提示词");
@@ -944,7 +1154,8 @@ QWidget *SettingsDialog::buildPolishPage() {
   polishPromptEdit = new QPlainTextEdit;
   polishPromptEdit->setFixedHeight(96);
   polishPromptEdit->setPlaceholderText(
-      "留空使用默认校对规则（忠实原意、纠同音错字、去口头禅、保留数字/代码/命令，单行输出）");
+      "留空使用默认校对规则（忠实原意、纠同音错字、去口头禅、保留数字/代码/"
+      "命令，单行输出）");
   promptCard->layout()->addWidget(polishPromptEdit);
   layout->addWidget(promptCard);
   layout->addStretch(1);
@@ -999,8 +1210,12 @@ QWidget *SettingsDialog::buildPolishPage() {
     if (polishTimeoutBaseSpin->value() > v)
       polishTimeoutBaseSpin->setValue(v);
   });
+#ifdef VOICETYPE_FIXTURE
+  testPolishBtn->setEnabled(false);
+#else
   connect(testPolishBtn, &QPushButton::clicked, this,
           &SettingsDialog::testPolishConnection);
+#endif
   return page;
 }
 
@@ -1044,8 +1259,9 @@ QWidget *SettingsDialog::buildWordBookPage() {
   cardLayout->addWidget(wordTable, 1);
 
   auto *tip = new QLabel(
-      "双击单元格即可编辑。错词本只保存在本地 corrections.json，绝不发送给语音识别服务；"
-      "启用本地纠错且开启 AI 润色时，会将完整词对附在润色系统提示词中供模型结合语境参考。");
+      "双击单元格即可编辑。错词本只保存在本地配置，绝不发送给语音识别服务；"
+      "启用本地纠错且开启 AI "
+      "润色时，会将完整词对附在润色系统提示词中供模型结合语境参考。");
   tip->setProperty("mutedText", true);
   tip->setWordWrap(true);
   cardLayout->addWidget(tip);
@@ -1086,9 +1302,9 @@ QWidget *SettingsDialog::buildComparePage() {
 
   auto *topBar = new QHBoxLayout;
   topBar->setSpacing(8);
-  compareSummaryLabel = new QLabel(
-      recentCompare.summary.isEmpty() ? QStringLiteral("暂无听写记录")
-                                      : recentCompare.summary);
+  compareSummaryLabel = new QLabel(recentCompare.summary.isEmpty()
+                                       ? QStringLiteral("暂无听写记录")
+                                       : recentCompare.summary);
   compareSummaryLabel->setProperty("cardTitle", true);
   auto *addPickedBtn = new QPushButton("将选中错词加入错词本");
   addPickedBtn->setObjectName("addPickedBtn");
@@ -1104,7 +1320,8 @@ QWidget *SettingsDialog::buildComparePage() {
   topBar->addWidget(compareClearBtn);
   cardLayout->addLayout(topBar);
 
-  auto *rawLbl = new QLabel("语音识别原文 · 鼠标拖选错词后点击上方「加入错词本」");
+  auto *rawLbl =
+      new QLabel("语音识别原文 · 鼠标拖选错词后点击上方「加入错词本」");
   rawLbl->setProperty("mutedText", true);
   compareBefore = new Transcript;
   compareBefore->setReadOnly(true);
@@ -1127,7 +1344,8 @@ QWidget *SettingsDialog::buildComparePage() {
   cardLayout->addWidget(compareAfter, 1);
 
   auto *privacyTip = new QLabel(
-      "隐私说明：两份文字仅在悬浮条内存中保留最近一条，不写入历史文件；取消听写不会覆盖记录，重启悬浮条即清空。");
+      "隐私说明：两份文字仅在悬浮条内存中保留最近一条，不写入历史文件；取消听写"
+      "不会覆盖记录，重启悬浮条即清空。");
   privacyTip->setProperty("mutedText", true);
   privacyTip->setWordWrap(true);
   cardLayout->addWidget(privacyTip);
@@ -1188,9 +1406,11 @@ QWidget *SettingsDialog::buildAppearancePage() {
   auto *guide = new QLabel(
       "• 短按快捷键 / 点击麦克风：开启连续听写，再按一次或按任意普通键结束\n"
       "• 长按快捷键：按住说话，松开即结束并自动上屏\n"
-      "• 点击悬浮条模型胶囊 / 右键悬浮条：打开快捷菜单，一键切润色实例、开关润色与错词本\n"
+      "• 点击悬浮条模型胶囊 / "
+      "右键悬浮条：打开快捷菜单，一键切润色实例、开关润色与错词本\n"
       "• 点击悬浮条齿轮图标：直接打开本详细设置窗口\n"
-      "• 正在润色时按快捷键 / 点击麦克风：跳过润色，保留本地纠错；按 Esc 或 × 取消本次听写");
+      "• 正在润色时按快捷键 / 点击麦克风：跳过润色，保留本地纠错；按 Esc 或 × "
+      "取消本次听写");
   guide->setProperty("mutedText", true);
   guide->setWordWrap(true);
   guideCard->layout()->addWidget(guide);
@@ -1199,6 +1419,15 @@ QWidget *SettingsDialog::buildAppearancePage() {
 
   connect(reloadBtn, &QPushButton::clicked, this, &SettingsDialog::reloadSkins);
   connect(openDirBtn, &QPushButton::clicked, this, [this] {
+#ifdef Q_OS_WIN
+    if (source.root.isEmpty()) {
+      QString error;
+      if (!source.save(QJsonObject{{"schema_version", 1}}, error)) {
+        setFeedback(error, "error");
+        return;
+      }
+    }
+#endif
     const QString themesDir = configDir + "themes";
     QDir().mkpath(themesDir);
     QDesktopServices::openUrl(QUrl::fromLocalFile(themesDir));
@@ -1207,7 +1436,13 @@ QWidget *SettingsDialog::buildAppearancePage() {
           [this](QListWidgetItem *item) {
             if (!item)
               return;
-            settings.setValue("skin", item->data(Qt::UserRole));
+            QString error;
+            if (!source.setUi(settings, "skin",
+                              item->data(Qt::UserRole).toString(), error)) {
+              setFeedback(error, "error");
+              reloadSkins();
+              return;
+            }
             emit skinChanged();
           });
   return page;
@@ -1244,77 +1479,123 @@ void SettingsDialog::applyTheme(const QString &mode) {
   const QString planText = dark ? "#fbbf24" : "#b45309";
   const QString errText = dark ? "#fca5a5" : "#b91c1c";
 
-  setStyleSheet(QStringLiteral(
-      "QDialog{background:%1;color:%7;font-family:'Inter','Noto Sans CJK SC','Sans Serif';font-size:13px;}"
-      "QWidget#workspace,QScrollArea,QScrollArea > QWidget > QWidget{background:%1;}"
-      "QFrame#sidebar{background:%2;border-right:1px solid %6;}"
-      "QFrame#pageHeader{background:%1;border-bottom:1px solid %6;}"
-      "QFrame#footerBar{background:%2;border-top:1px solid %6;}"
-      "QFrame#sectionCard{background:%3;border:1px solid %5;border-radius:10px;}"
-      "QLabel{color:%7;background:transparent;}"
-      "QLabel#brandName{font-size:15px;font-weight:600;}"
-      "QLabel#brandStatus{font-size:11.5px;color:%8;}"
-      "QLabel#brandStatus[statusOnline=\"true\"]{color:%16;}"
-      "QLabel#pageTitle{font-size:18px;font-weight:600;}"
-      "QLabel[cardTitle=\"true\"]{font-size:14px;font-weight:600;}"
-      "QLabel[sectionMini=\"true\"]{font-size:12px;font-weight:600;color:%8;margin-top:4px;}"
-      "QLabel[mutedText=\"true\"]{color:%8;font-size:12px;}"
-      "QLabel[badgeKind=\"ready\"]{background:%14;border:1px solid %15;color:%16;border-radius:9px;padding:2px 8px;font-size:11px;font-weight:600;}"
-      "QLabel[badgeKind=\"planned\"]{background:%17;border:1px solid %18;color:%19;border-radius:9px;padding:2px 8px;font-size:11px;font-weight:600;}"
-      "QLabel[badgeKind=\"configured\"]{background:%11;border:1px solid %12;color:%9;border-radius:9px;padding:2px 8px;font-size:11px;font-weight:600;}"
-      "QLabel[badgeKind=\"empty\"]{background:%4;border:1px solid %5;color:%8;border-radius:9px;padding:2px 8px;font-size:11px;font-weight:500;}"
-      "QFrame#plannedBanner{background:%17;border:1px solid %18;border-radius:8px;}"
-      "QFrame#plannedBanner QLabel{color:%19;font-size:12.5px;}"
-      "QLabel#feedbackLabel{font-size:12.5px;color:%8;}"
-      "QLabel#feedbackLabel[kind=\"error\"]{color:%20;font-weight:500;}"
-      "QLabel#feedbackLabel[kind=\"ok\"]{color:%16;font-weight:500;}"
-      "QListWidget#navList{background:transparent;outline:none;}"
-      "QListWidget#navList::item{padding:6px 10px;border-radius:8px;color:%7;}"
-      "QListWidget#navList::item:hover{background:%13;}"
-      "QListWidget#navList::item:selected{background:%11;color:%9;font-weight:600;}"
-      "QListWidget#profileList{background:%4;border:1px solid %5;border-radius:8px;padding:4px;outline:none;}"
-      "QListWidget#profileList::item{border:1px solid transparent;border-radius:7px;}"
-      "QListWidget#profileList::item:hover{background:%13;}"
-      "QListWidget#profileList::item:selected{background:%11;border:1px solid %12;}"
-      "QListWidget#skinList{background:%4;border:1px solid %5;border-radius:8px;padding:6px;outline:none;}"
-      "QListWidget#skinList::item{padding:6px 8px;border:1px solid transparent;border-radius:8px;color:%7;}"
-      "QListWidget#skinList::item:hover{background:%13;}"
-      "QListWidget#skinList::item:selected{background:%11;border:1px solid %12;color:%9;font-weight:600;}"
-      "QLineEdit,QPlainTextEdit,QComboBox,QSpinBox{background:%4;color:%7;border:1px solid %5;border-radius:7px;padding:6px 10px;min-height:20px;selection-background-color:%9;selection-color:#ffffff;}"
-      "QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus{background:%3;border:1px solid %9;}"
-      "QComboBox::drop-down{border:0;width:24px;}"
-      "QComboBox QAbstractItemView{background:%3;color:%7;border:1px solid %5;selection-background-color:%11;selection-color:%9;outline:none;}"
-      "QCheckBox{spacing:8px;color:%7;}"
-      "QCheckBox::indicator{width:15px;height:15px;border-radius:4px;border:1.5px solid %5;background:%4;}"
-      "QCheckBox::indicator:hover{border-color:%9;}"
-      "QCheckBox::indicator:checked{width:9px;height:9px;border-radius:4px;border:4.5px solid %9;background:#ffffff;}"
-      "QPushButton{border-radius:7px;padding:6px 14px;font-weight:500;}"
-      "QPushButton#primaryBtn{background:%9;color:#ffffff;border:1px solid %9;min-width:96px;padding:7px 16px;}"
-      "QPushButton#primaryBtn:hover{background:%10;border-color:%10;}"
-      "QPushButton[accentOutline=\"true\"]{background:%11;color:%9;border:1px solid %12;padding:5px 12px;font-weight:600;}"
-      "QPushButton[accentOutline=\"true\"]:hover{background:%9;color:#ffffff;border-color:%9;}"
-      "QPushButton#secondaryBtn{background:%3;color:%7;border:1px solid %5;padding:7px 14px;}"
-      "QPushButton#secondaryBtn:hover{background:%13;}"
-      "QPushButton#ghostBtn{background:transparent;color:%8;border:1px solid %5;padding:5px 10px;}"
-      "QPushButton#ghostBtn:hover{background:%13;color:%7;}"
-      "QPushButton[chipBtn=\"true\"]{background:%4;color:%7;border:1px solid %5;border-radius:6px;padding:3px 9px;font-size:12px;}"
-      "QPushButton[chipBtn=\"true\"]:hover{background:%11;border-color:%12;color:%9;}"
-      "QPushButton[asrCard=\"true\"]{background:%3;border:1px solid %5;border-radius:10px;text-align:left;padding:0;}"
-      "QPushButton[asrCard=\"true\"]:hover{background:%13;border-color:%12;}"
-      "QPushButton[asrCard=\"true\"]:checked{background:%11;border:1.5px solid %9;}"
-      "QFrame#themeSegment{background:%4;border:1px solid %5;border-radius:8px;}"
-      "QPushButton[segBtn=\"true\"]{background:transparent;color:%8;border:0;border-radius:6px;padding:4px 8px;font-size:12px;}"
-      "QPushButton[segBtn=\"true\"]:checked{background:%3;color:%7;font-weight:600;border:1px solid %5;}"
-      "QTableWidget{background:%3;alternate-background-color:%4;color:%7;border:1px solid %5;border-radius:8px;outline:none;selection-background-color:%11;selection-color:%9;}"
-      "QHeaderView::section{background:%2;color:%8;border:0;border-bottom:1px solid %5;padding:7px 10px;font-weight:600;font-size:12px;}"
-      "QScrollBar:vertical{background:transparent;width:8px;margin:2px;}"
-      "QScrollBar::handle:vertical{background:%5;border-radius:4px;min-height:28px;}"
-      "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}")
-                    .arg(bg, sidebar, card, input, border, hairline, text, muted,
-                         accent)
-                    .arg(accentHover, accentSoft, accentBorder, hoverBg, readyBg,
-                         readyBorder, readyText, planBg, planBorder)
-                    .arg(planText, errText));
+  setStyleSheet(
+      QStringLiteral(
+          "QDialog{background:%1;color:%7;font-family:%21;font-size:13px;}"
+          "QWidget#workspace,QScrollArea,QScrollArea > QWidget > "
+          "QWidget{background:%1;}"
+          "QFrame#sidebar{background:%2;border-right:1px solid %6;}"
+          "QFrame#pageHeader{background:%1;border-bottom:1px solid %6;}"
+          "QFrame#footerBar{background:%2;border-top:1px solid %6;}"
+          "QFrame#sectionCard{background:%3;border:1px solid "
+          "%5;border-radius:10px;}"
+          "QLabel{color:%7;background:transparent;}"
+          "QLabel#brandName{font-size:15px;font-weight:600;}"
+          "QLabel#brandStatus{font-size:11.5px;color:%8;}"
+          "QLabel#brandStatus[statusOnline=\"true\"]{color:%16;}"
+          "QLabel#pageTitle{font-size:18px;font-weight:600;}"
+          "QLabel[cardTitle=\"true\"]{font-size:14px;font-weight:600;}"
+          "QLabel[sectionMini=\"true\"]{font-size:12px;font-weight:600;color:%"
+          "8;margin-top:4px;}"
+          "QLabel[mutedText=\"true\"]{color:%8;font-size:12px;}"
+          "QLabel[badgeKind=\"ready\"]{background:%14;border:1px solid "
+          "%15;color:%16;border-radius:9px;padding:2px "
+          "8px;font-size:11px;font-weight:600;}"
+          "QLabel[badgeKind=\"planned\"]{background:%17;border:1px solid "
+          "%18;color:%19;border-radius:9px;padding:2px "
+          "8px;font-size:11px;font-weight:600;}"
+          "QLabel[badgeKind=\"configured\"]{background:%11;border:1px solid "
+          "%12;color:%9;border-radius:9px;padding:2px "
+          "8px;font-size:11px;font-weight:600;}"
+          "QLabel[badgeKind=\"empty\"]{background:%4;border:1px solid "
+          "%5;color:%8;border-radius:9px;padding:2px "
+          "8px;font-size:11px;font-weight:500;}"
+          "QFrame#plannedBanner{background:%17;border:1px solid "
+          "%18;border-radius:8px;}"
+          "QFrame#plannedBanner QLabel{color:%19;font-size:12.5px;}"
+          "QLabel#feedbackLabel{font-size:12.5px;color:%8;}"
+          "QLabel#feedbackLabel[kind=\"error\"]{color:%20;font-weight:500;}"
+          "QLabel#feedbackLabel[kind=\"ok\"]{color:%16;font-weight:500;}"
+          "QListWidget#navList{background:transparent;outline:none;}"
+          "QListWidget#navList::item{padding:6px "
+          "10px;border-radius:8px;color:%7;}"
+          "QListWidget#navList::item:hover{background:%13;}"
+          "QListWidget#navList::item:selected{background:%11;color:%9;font-"
+          "weight:600;}"
+          "QListWidget#profileList{background:%4;border:1px solid "
+          "%5;border-radius:8px;padding:4px;outline:none;}"
+          "QListWidget#profileList::item{border:1px solid "
+          "transparent;border-radius:7px;}"
+          "QListWidget#profileList::item:hover{background:%13;}"
+          "QListWidget#profileList::item:selected{background:%11;border:1px "
+          "solid %12;}"
+          "QListWidget#skinList{background:%4;border:1px solid "
+          "%5;border-radius:8px;padding:6px;outline:none;}"
+          "QListWidget#skinList::item{padding:6px 8px;border:1px solid "
+          "transparent;border-radius:8px;color:%7;}"
+          "QListWidget#skinList::item:hover{background:%13;}"
+          "QListWidget#skinList::item:selected{background:%11;border:1px solid "
+          "%12;color:%9;font-weight:600;}"
+          "QLineEdit,QPlainTextEdit,QComboBox,QSpinBox{background:%4;color:%7;"
+          "border:1px solid %5;border-radius:7px;padding:6px "
+          "10px;min-height:20px;selection-background-color:%9;selection-color:#"
+          "ffffff;}"
+          "QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus{"
+          "background:%3;border:1px solid %9;}"
+          "QComboBox::drop-down{border:0;width:24px;}"
+          "QComboBox QAbstractItemView{background:%3;color:%7;border:1px solid "
+          "%5;selection-background-color:%11;selection-color:%9;outline:none;}"
+          "QCheckBox{spacing:8px;color:%7;}"
+          "QCheckBox::indicator{width:15px;height:15px;border-radius:4px;"
+          "border:1.5px solid %5;background:%4;}"
+          "QCheckBox::indicator:hover{border-color:%9;}"
+          "QCheckBox::indicator:checked{width:9px;height:9px;border-radius:4px;"
+          "border:4.5px solid %9;background:#ffffff;}"
+          "QPushButton{border-radius:7px;padding:6px 14px;font-weight:500;}"
+          "QPushButton#primaryBtn{background:%9;color:#ffffff;border:1px solid "
+          "%9;min-width:96px;padding:7px 16px;}"
+          "QPushButton#primaryBtn:hover{background:%10;border-color:%10;}"
+          "QPushButton[accentOutline=\"true\"]{background:%11;color:%9;border:"
+          "1px solid %12;padding:5px 12px;font-weight:600;}"
+          "QPushButton[accentOutline=\"true\"]:hover{background:%9;color:#"
+          "ffffff;border-color:%9;}"
+          "QPushButton#secondaryBtn{background:%3;color:%7;border:1px solid "
+          "%5;padding:7px 14px;}"
+          "QPushButton#secondaryBtn:hover{background:%13;}"
+          "QPushButton#ghostBtn{background:transparent;color:%8;border:1px "
+          "solid %5;padding:5px 10px;}"
+          "QPushButton#ghostBtn:hover{background:%13;color:%7;}"
+          "QPushButton[chipBtn=\"true\"]{background:%4;color:%7;border:1px "
+          "solid %5;border-radius:6px;padding:3px 9px;font-size:12px;}"
+          "QPushButton[chipBtn=\"true\"]:hover{background:%11;border-color:%12;"
+          "color:%9;}"
+          "QPushButton[asrCard=\"true\"]{background:%3;border:1px solid "
+          "%5;border-radius:10px;text-align:left;padding:0;}"
+          "QPushButton[asrCard=\"true\"]:hover{background:%13;border-color:%12;"
+          "}"
+          "QPushButton[asrCard=\"true\"]:checked{background:%11;border:1.5px "
+          "solid %9;}"
+          "QFrame#themeSegment{background:%4;border:1px solid "
+          "%5;border-radius:8px;}"
+          "QPushButton[segBtn=\"true\"]{background:transparent;color:%8;border:"
+          "0;border-radius:6px;padding:4px 8px;font-size:12px;}"
+          "QPushButton[segBtn=\"true\"]:checked{background:%3;color:%7;font-"
+          "weight:600;border:1px solid %5;}"
+          "QTableWidget{background:%3;alternate-background-color:%4;color:%7;"
+          "border:1px solid "
+          "%5;border-radius:8px;outline:none;selection-background-color:%11;"
+          "selection-color:%9;}"
+          "QHeaderView::section{background:%2;color:%8;border:0;border-bottom:"
+          "1px solid %5;padding:7px 10px;font-weight:600;font-size:12px;}"
+          "QScrollBar:vertical{background:transparent;width:8px;margin:2px;}"
+          "QScrollBar::handle:vertical{background:%5;border-radius:4px;min-"
+          "height:28px;}"
+          "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:"
+          "0;}")
+          .arg(bg, sidebar, card, input, border, hairline, text, muted, accent)
+          .arg(accentHover, accentSoft, accentBorder, hoverBg, readyBg,
+               readyBorder, readyText, planBg, planBorder)
+          .arg(planText, errText, uiFonts));
 
   const QColor iconColor(dark ? "#cbd5e1" : "#475569");
   for (int i = 0; i < navList->count(); ++i)
@@ -1354,10 +1635,10 @@ std::optional<QByteArray> SettingsDialog::readRegularFile(const QString &path,
   exists = true;
   if (!info.isFile() || !file.open(QIODevice::ReadOnly))
     return std::nullopt;
-  const auto data = file.readAll();
+  const auto bytes = file.readAll();
   if (file.error() != QFile::NoError)
     return std::nullopt;
-  return data;
+  return bytes;
 }
 
 static bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
@@ -1382,13 +1663,300 @@ static bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
 }
 
 bool SettingsDialog::writeSecureFile(const QString &path,
-                                     const QByteArray &data,
+                                     const QByteArray &bytes,
                                      QString &error) const {
+  return writeOwnerOnlyFile(path, bytes, error);
+}
+
+#ifdef Q_OS_WIN
+std::optional<vt::Hotkey> VoiceConfig::hotkey(QString text) {
+  static const QHash<QString, unsigned> mods{{"CTRL", MOD_CONTROL},
+                                             {"ALT", MOD_ALT},
+                                             {"SHIFT", MOD_SHIFT},
+                                             {"WIN", MOD_WIN}};
+  static const QHash<QString, unsigned> keys{
+      {"SPACE", VK_SPACE},     {"TAB", VK_TAB},          {"ENTER", VK_RETURN},
+      {"INSERT", VK_INSERT},   {"HOME", VK_HOME},        {"END", VK_END},
+      {"PAUSE", VK_PAUSE},     {"CAPSLOCK", VK_CAPITAL}, {"CTRL", VK_CONTROL},
+      {"CTRL_L", VK_LCONTROL}, {"CTRL_R", VK_RCONTROL},  {"ALT", VK_MENU},
+      {"ALT_L", VK_LMENU},     {"ALT_R", VK_RMENU},      {"SHIFT", VK_SHIFT},
+      {"SHIFT_L", VK_LSHIFT},  {"SHIFT_R", VK_RSHIFT},   {"SUPER_L", VK_LWIN},
+      {"SUPER_R", VK_RWIN}};
+  auto parts = text.toUpper().split('+');
+  const QString key = parts.takeLast().trimmed();
+  unsigned mask = 0;
+  for (const auto &part : parts) {
+    const auto flag = mods.value(part.trimmed());
+    if (!flag || (mask & flag))
+      return {};
+    mask |= flag;
+  }
+  unsigned vk = keys.value(key);
+  if (key.size() == 1 &&
+      ((key >= "A" && key <= "Z") || (key >= "0" && key <= "9")))
+    vk = key.front().unicode();
+  else if (key.startsWith('F')) {
+    const auto number = key.mid(1).toUInt();
+    if (number && number <= 24 && key == "F" + QString::number(number))
+      vk = VK_F1 + number - 1;
+  }
+  if (!vk || (mask & mods.value(key.section('_', 0, 0))) ||
+      ((mask & MOD_WIN) && key.startsWith("SUPER_")))
+    return {};
+  return vt::Hotkey{vk, mask};
+}
+
+static QStringList captureDevices() {
+  using Microsoft::WRL::ComPtr;
+  QStringList names;
+  const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  if (FAILED(init) && init != RPC_E_CHANGED_MODE)
+    return names;
+  const auto cleanup = qScopeGuard([init] {
+    if (SUCCEEDED(init))
+      CoUninitialize();
+  });
+  ComPtr<IMMDeviceEnumerator> enumerator;
+  ComPtr<IMMDeviceCollection> devices;
+  UINT count = 0;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                              IID_PPV_ARGS(enumerator.GetAddressOf()))) ||
+      FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE,
+                                            devices.GetAddressOf())) ||
+      FAILED(devices->GetCount(&count)))
+    return names;
+  for (UINT i = 0; i < count; ++i) {
+    ComPtr<IMMDevice> device;
+    ComPtr<IPropertyStore> props;
+    PROPVARIANT value{};
+    if (SUCCEEDED(devices->Item(i, device.GetAddressOf())) &&
+        SUCCEEDED(device->OpenPropertyStore(STGM_READ, props.GetAddressOf())) &&
+        SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &value)) &&
+        value.vt == VT_LPWSTR && value.pwszVal)
+      names.append(QString::fromWCharArray(value.pwszVal));
+    PropVariantClear(&value);
+  }
+  return names;
+}
+#endif
+
+// Mirror Source::parse in src/config.rs. Missing flags never enable uploads.
+static bool validConfig(const QJsonObject &doc) {
+  auto fields = [](const QJsonObject &obj, QJsonValue::Type type,
+                   std::initializer_list<const char *> keys) {
+    for (auto key : keys) {
+      const auto v = obj.value(key);
+      if (!v.isUndefined() &&
+          (v.type() != type ||
+           (type == QJsonValue::Double && v.toInteger(-1) < 0)))
+        return false;
+    }
+    return true;
+  };
+  using V = QJsonValue;
+  const auto g = doc["general"].toObject(), a = doc["asr"].toObject();
+  const auto p = doc["polish"].toObject(), b = doc["corrections"].toObject();
+  if (doc["schema_version"].toInt() != 1 ||
+      !fields(doc, V::Object,
+              {"general", "asr", "polish", "corrections", "ui"}) ||
+      !fields(doc["ui"].toObject(), V::String, {"skin", "settings_theme"}) ||
+      !fields(g, V::String,
+              {"hotkey", "audio_device", "injection_mode", "context"}) ||
+      !fields(g, V::Bool, {"audio_pre_roll"}) ||
+      !fields(g, V::Array, {"hotwords"}) ||
+      !fields(a, V::String, {"provider"}) ||
+      !fields(a, V::Object,
+              {"volcengine", "openai_realtime", "iflytek", "local_onnx"}) ||
+      !fields(a["volcengine"].toObject(), V::String,
+              {"ark_api_key", "speech_api_key", "plan_url", "speech_url",
+               "resource_v2", "resource_v1"}) ||
+      !fields(a["openai_realtime"].toObject(), V::String,
+              {"endpoint", "api_key", "model", "language"}) ||
+      !fields(a["iflytek"].toObject(), V::String,
+              {"endpoint", "app_id", "api_key", "api_secret", "language"}) ||
+      !fields(a["local_onnx"].toObject(), V::String,
+              {"model_dir", "architecture", "device"}) ||
+      !fields(a["local_onnx"].toObject(), V::Double, {"threads"}) ||
+      !fields(p, V::Bool, {"enabled"}) ||
+      !fields(p, V::String, {"active_profile"}) ||
+      !fields(p, V::Array, {"profiles"}) || !fields(b, V::Bool, {"enabled"}) ||
+      !fields(b, V::Object, {"words"}))
+    return false;
+  for (const auto &word : g["hotwords"].toArray())
+    if (!word.isString())
+      return false;
+  for (const auto &word : b["words"].toObject())
+    if (!word.isString())
+      return false;
+  for (const auto &profile : p["profiles"].toArray()) {
+    const auto obj = profile.toObject();
+    if (!profile.isObject() ||
+        !fields(obj, V::String,
+                {"id", "name", "protocol", "base_url", "api_key", "model",
+                 "thinking", "reasoning_effort", "system_prompt"}) ||
+        !fields(obj, V::Double,
+                {"thinking_budget", "max_tokens", "timeout_base_sec",
+                 "timeout_max_sec"}))
+      return false;
+  }
+  return true;
+}
+
+static QJsonObject readConfigFile(const QString &path, QString &error) {
+  error.clear();
+#ifdef Q_OS_WIN
+  const auto file = QDir::toNativeSeparators(path).toStdWString();
+  std::string bytes, reason;
+  if (!vt::readPrivateFile(file, bytes, reason)) {
+    if (!vt::hasReparsePoint(file) &&
+        GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        (GetLastError() == ERROR_FILE_NOT_FOUND ||
+         GetLastError() == ERROR_PATH_NOT_FOUND))
+      return {};
+    error = QString::fromStdString(reason);
+    return {};
+  }
+  const auto data = QByteArray::fromStdString(bytes);
+#else
+  const auto name = QFile::encodeName(path);
+  const auto parent = QFile::encodeName(QFileInfo(path).absolutePath());
+  struct stat st{};
+  error = "无法安全读取配置，请检查目录、符号链接及文件权限 (0600)";
+  if (::lstat(parent.constData(), &st) != 0) {
+    if (errno == ENOENT)
+      error.clear();
+    return {};
+  }
+  if (!S_ISDIR(st.st_mode))
+    return {};
+  const int fd =
+      ::open(name.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) {
+    if (errno == ENOENT)
+      error.clear();
+    return {};
+  }
+  const auto cleanup = qScopeGuard([fd] { ::close(fd); });
+  QFile file;
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+      (st.st_mode & 0777) != 0600 || st.st_uid != ::geteuid() ||
+      !file.open(fd, QIODevice::ReadOnly))
+    return {};
+  const auto data = file.readAll();
+  if (file.error() != QFile::NoError)
+    return {};
+  error.clear();
+#endif
+  const auto doc = QJsonDocument::fromJson(data).object();
+  if (!validConfig(doc)) {
+    error = "config.json 已损坏或版本不受支持，拒绝覆盖";
+    return {};
+  }
+  return doc;
+}
+
+VoiceConfig::VoiceConfig(const QString &dir)
+    : path(QDir(dir).filePath("config.json")),
+      root(readConfigFile(path, error)) {}
+
+bool VoiceConfig::unified() const {
+#ifdef Q_OS_WIN
+  return true;
+#else
+  return !root.isEmpty() || !error.isEmpty();
+#endif
+}
+
+static bool writeConfigFile(const QString &path, const QJsonObject &doc,
+                            QString &error) {
+  const auto data = QJsonDocument(doc).toJson();
+#ifdef Q_OS_WIN
+  std::string reason;
+  if (!vt::writePrivateFileAtomic(QDir::toNativeSeparators(path).toStdWString(),
+                                  data.toStdString(), reason)) {
+    error = QString::fromStdString(reason);
+    return false;
+  }
+  return true;
+#else
   return writeOwnerOnlyFile(path, data, error);
+#endif
+}
+
+bool VoiceConfig::save(const QJsonObject &next, QString &failure) {
+  failure = error;
+  if (!failure.isEmpty())
+    return false;
+  const auto current = readConfigFile(path, failure);
+  if (!failure.isEmpty())
+    return false;
+  if (root != current || !validConfig(next)) {
+    failure = "配置已更改或格式无效，请重新打开设置";
+    return false;
+  }
+  if (!writeConfigFile(path, next, failure))
+    return false;
+  root = next;
+  return true;
+}
+
+QString VoiceConfig::skin(const QSettings &settings) const {
+  if (!unified())
+    return settings.value("skin").toString();
+  const auto id = root["ui"].toObject()["skin"].toString("classic");
+  return id.contains('/') ? id : "builtin/" + id + ".json";
+}
+
+QString VoiceConfig::theme(const QSettings &settings) const {
+  return unified() ? root["ui"].toObject()["settings_theme"].toString("auto")
+                   : settings.value("settingsTheme", "auto").toString();
+}
+
+static QString skinName(const QString &id) {
+  return id.startsWith("builtin/") ? QFileInfo(id).completeBaseName() : id;
+}
+
+bool VoiceConfig::setUi(QSettings &settings, const QString &key,
+                        const QString &value, QString &failure) {
+  if (!unified()) {
+    settings.setValue(key == "skin" ? "skin" : "settingsTheme", value);
+    return true;
+  }
+  auto next = root;
+  next["schema_version"] = 1;
+  auto ui = next["ui"].toObject();
+  ui[key] = key == "skin" ? skinName(value) : value;
+  next["ui"] = ui;
+  return save(next, failure);
 }
 
 void SettingsDialog::loadAll() {
+  if (!source.error.isEmpty()) {
+    setFeedback(source.error, "error");
+    saveButton->setEnabled(false);
+    pageStack->setEnabled(false);
+    return;
+  }
+#ifndef Q_OS_WIN
   loadFcitxIni();
+#endif
+  if (source.unified()) {
+    const auto general = source.root.value("general").toObject();
+    QStringList words;
+    for (const auto &word : general["hotwords"].toArray())
+      words << word.toString();
+    hotwordsEdit->setPlainText(words.join('\n'));
+    contextEdit->setText(general["context"].toString());
+#ifdef Q_OS_WIN
+    hotkeyEdit->setText(general["hotkey"].toString("F8"));
+    const auto device = general["audio_device"].toString();
+    if (!device.isEmpty())
+      audioDevices->setCurrentText(device);
+    preRoll->setChecked(general["audio_pre_roll"].toBool());
+    injectionMode->setCurrentIndex(
+        injectionMode->findData(general["injection_mode"].toString("unicode")));
+#endif
+  }
   loadAsrJson();
   loadPolishJson();
   loadWordBookJson();
@@ -1396,6 +1964,7 @@ void SettingsDialog::loadAll() {
   updateAsrUi(currentAsrProvider);
 }
 
+#ifndef Q_OS_WIN
 void SettingsDialog::loadFcitxIni() {
   loadedIni.clear();
   iniReadable = true;
@@ -1420,7 +1989,8 @@ void SettingsDialog::loadFcitxIni() {
     }
     const int eq = line.indexOf('=');
     if (eq > 0)
-      current.entries.append({line.left(eq).trimmed(), line.mid(eq + 1).trimmed()});
+      current.entries.append(
+          {line.left(eq).trimmed(), line.mid(eq + 1).trimmed()});
   }
   if (!current.name.isEmpty() || !current.entries.isEmpty())
     loadedIni.append(current);
@@ -1429,6 +1999,9 @@ void SettingsDialog::loadFcitxIni() {
   for (const auto &sec : loadedIni) {
     if (sec.name.isEmpty()) {
       for (const auto &e : sec.entries) {
+        if (source.unified() && e.key != "AudioDevice" &&
+            !e.key.startsWith("Hotkey/"))
+          continue;
         if (e.key == "ArkApiKey")
           volcArkKeyEdit->setText(e.value);
         else if (e.key == "SpeechApiKey")
@@ -1453,31 +2026,40 @@ void SettingsDialog::loadFcitxIni() {
                                         : hotkeys.join(", "));
 }
 
+#endif
+
 void SettingsDialog::loadAsrJson() {
   asrReadable = true;
   currentAsrProvider = QStringLiteral("volcengine");
-  bool exists = false;
-  const auto raw = readRegularFile(configDir + "asr.json", exists);
-  if (!raw) {
-    asrReadable = false;
-    setFeedback("无法读取 asr.json（符号链接或权限不足）", "error");
-    return;
+  auto obj = source.root.value("asr").toObject();
+  if (!source.unified()) {
+    bool exists = false;
+    const auto raw = readRegularFile(configDir + "asr.json", exists);
+    if (!raw) {
+      asrReadable = false;
+      setFeedback("无法读取 asr.json（符号链接或权限不足）", "error");
+      return;
+    }
+    if (!exists || raw->trimmed().isEmpty())
+      return;
+    const auto doc = QJsonDocument::fromJson(*raw);
+    if (!doc.isObject()) {
+      asrReadable = false;
+      setFeedback("asr.json 格式损坏，为避免覆盖将不会自动改写它", "error");
+      return;
+    }
+    obj = doc.object();
   }
-  if (!exists || raw->trimmed().isEmpty())
-    return;
-  const auto doc = QJsonDocument::fromJson(*raw);
-  if (!doc.isObject()) {
-    asrReadable = false;
-    setFeedback("asr.json 格式损坏，为避免覆盖将不会自动改写它", "error");
-    return;
-  }
-  const auto obj = doc.object();
   const auto prov = obj["provider"].toString().trimmed();
   if (prov == "volcengine" || prov == "openai_realtime" || prov == "iflytek" ||
       prov == "local_onnx")
     currentAsrProvider = prov;
 
   const auto volc = obj["volcengine"].toObject();
+  if (source.unified()) {
+    volcArkKeyEdit->setText(volc["ark_api_key"].toString());
+    volcSpeechKeyEdit->setText(volc["speech_api_key"].toString());
+  }
   volcPlanUrlEdit->setText(volc["plan_url"].toString());
   volcSpeechUrlEdit->setText(volc["speech_url"].toString());
   volcResV2Edit->setText(volc["resource_v2"].toString());
@@ -1529,7 +2111,10 @@ void SettingsDialog::loadPolishJson() {
   polishProfiles.clear();
   editingProfileIdx = -1;
   activeProfileId = QStringLiteral("volc_ark");
-  polishEnabledCheck->setChecked(QFileInfo::exists(configDir + "polish.enabled"));
+  auto obj = source.root.value("polish").toObject();
+  polishEnabledCheck->setChecked(
+      source.unified() ? obj.value("enabled").toBool()
+                       : QFileInfo::exists(configDir + "polish.enabled"));
 
   auto makeStarters = [&] {
     PolishProfile volc;
@@ -1558,8 +2143,8 @@ void SettingsDialog::loadPolishJson() {
     polishProfiles = {volc, oai, ant};
   };
 
-  auto parseOne = [](const QJsonObject &o, const QString &fallbackId,
-                     const QString &fallbackName) {
+  auto parseOne = [this](const QJsonObject &o, const QString &fallbackId,
+                         const QString &fallbackName) {
     PolishProfile p;
     p.id = o["id"].toString().trimmed();
     if (p.id.isEmpty())
@@ -1569,13 +2154,16 @@ void SettingsDialog::loadPolishJson() {
     if (p.name.isEmpty())
       p.name = fallbackName;
     const QString base = o["base_url"].toString().trimmed();
-    p.baseUrl = base.isEmpty() ? o["endpoint"].toString().trimmed() : base;
+    p.baseUrl = !source.unified() && base.isEmpty()
+                    ? o["endpoint"].toString().trimmed()
+                    : base;
     p.apiKey = o["api_key"].toString().trimmed();
     p.model = o["model"].toString().trimmed();
     p.thinking = o["thinking"].toString("disabled").trimmed();
     if (p.thinking.isEmpty())
       p.thinking = QStringLiteral("disabled");
-    p.thinkingBudget = std::clamp(o["thinking_budget"].toInt(1024), 1024, 32768);
+    p.thinkingBudget = std::clamp(o["thinking_budget"].toInt(1024),
+                                  polishBudgetSpin->minimum(), 32768);
     p.reasoningEffort = o["reasoning_effort"].toString("default").trimmed();
     if (p.reasoningEffort.isEmpty())
       p.reasoningEffort = QStringLiteral("default");
@@ -1587,32 +2175,34 @@ void SettingsDialog::loadPolishJson() {
     return p;
   };
 
-  bool exists = false;
-  const auto raw = readRegularFile(configDir + "ark.json", exists);
-  if (!raw) {
-    polishReadable = false;
-    makeStarters();
-    refreshPolishProfileList();
-    loadProfileToEditor(0);
-    setFeedback("无法读取 ark.json（符号链接或权限不足）", "error");
-    return;
+  if (!source.unified()) {
+    bool exists = false;
+    const auto raw = readRegularFile(configDir + "ark.json", exists);
+    if (!raw) {
+      polishReadable = false;
+      makeStarters();
+      refreshPolishProfileList();
+      loadProfileToEditor(0);
+      setFeedback("无法读取 ark.json（符号链接或权限不足）", "error");
+      return;
+    }
+    if (!exists || raw->trimmed().isEmpty()) {
+      makeStarters();
+      refreshPolishProfileList();
+      loadProfileToEditor(0);
+      return;
+    }
+    const auto doc = QJsonDocument::fromJson(*raw);
+    if (!doc.isObject()) {
+      polishReadable = false;
+      makeStarters();
+      refreshPolishProfileList();
+      loadProfileToEditor(0);
+      setFeedback("ark.json 格式损坏，为避免覆盖将不会自动改写它", "error");
+      return;
+    }
+    obj = doc.object();
   }
-  if (!exists || raw->trimmed().isEmpty()) {
-    makeStarters();
-    refreshPolishProfileList();
-    loadProfileToEditor(0);
-    return;
-  }
-  const auto doc = QJsonDocument::fromJson(*raw);
-  if (!doc.isObject()) {
-    polishReadable = false;
-    makeStarters();
-    refreshPolishProfileList();
-    loadProfileToEditor(0);
-    setFeedback("ark.json 格式损坏，为避免覆盖将不会自动改写它", "error");
-    return;
-  }
-  const auto obj = doc.object();
   if (obj.contains("profiles") && obj["profiles"].isArray() &&
       !obj["profiles"].toArray().isEmpty()) {
     const auto arr = obj["profiles"].toArray();
@@ -1632,12 +2222,15 @@ void SettingsDialog::loadPolishJson() {
     if (polishProfiles.isEmpty())
       makeStarters();
     const QString active = obj["active_profile"].toString().trimmed();
-    const bool found = std::any_of(
-        polishProfiles.begin(), polishProfiles.end(),
-        [&](const PolishProfile &p) { return p.id == active; });
+    const bool found =
+        std::any_of(polishProfiles.begin(), polishProfiles.end(),
+                    [&](const PolishProfile &p) { return p.id == active; });
     activeProfileId = found ? active : polishProfiles.first().id;
+  } else if (source.unified()) {
+    makeStarters();
   } else {
-    // Legacy flat ark.json: preserve existing credentials in the matching starter profile.
+    // Legacy flat ark.json: preserve existing credentials in the matching
+    // starter profile.
     makeStarters();
     const QString proto = canonicalProtocol(obj["protocol"].toString());
     int targetIdx = 0;
@@ -1705,13 +2298,14 @@ void SettingsDialog::loadProfileToEditor(int index) {
   polishThinkingCombo->setCurrentIndex(tIdx >= 0 ? tIdx : 0);
   const int eIdx = polishEffortCombo->findData(p.reasoningEffort);
   polishEffortCombo->setCurrentIndex(eIdx >= 0 ? eIdx : 0);
-  polishBudgetSpin->setValue(std::clamp(p.thinkingBudget, 1024, 32768));
+  polishBudgetSpin->setValue(p.thinkingBudget);
   polishMaxTokensSpin->setValue(std::clamp(p.maxTokens, 0, 65536));
   polishTimeoutBaseSpin->setValue(std::clamp(p.timeoutBaseSec, 3, 60));
   polishTimeoutMaxSpin->setValue(
       std::clamp(p.timeoutMaxSec, polishTimeoutBaseSpin->value(), 120));
   polishPromptEdit->setPlainText(p.systemPrompt);
-  testPolishStatus->setText("仅在手动点击时发送一条短句验证当前编辑实例的连通性");
+  testPolishStatus->setText(
+      "仅在手动点击时发送一条短句验证当前编辑实例的连通性");
   updatePolishUi(false);
 
   polishProfileList->setCurrentRow(index);
@@ -1806,7 +2400,7 @@ void SettingsDialog::addPolishProfile() {
   next.timeoutBaseSec = 10;
   next.timeoutMaxSec = 45;
   polishProfiles.append(next);
-  const int newIdx = polishProfiles.size() - 1;
+  const int newIdx = static_cast<int>(polishProfiles.size()) - 1;
   editingProfileIdx = newIdx;
   refreshPolishProfileList();
   loadProfileToEditor(newIdx);
@@ -1820,11 +2414,13 @@ void SettingsDialog::removeCurrentPolishProfile() {
     return;
   const QString removedId = polishProfiles[editingProfileIdx].id;
   polishProfiles.removeAt(editingProfileIdx);
-  const int nextIdx = std::min(editingProfileIdx, static_cast<int>(polishProfiles.size()) - 1);
+  const int nextIdx =
+      std::min(editingProfileIdx, static_cast<int>(polishProfiles.size()) - 1);
   if (removedId == activeProfileId) {
     int preferred = nextIdx;
     for (int i = 0; i < polishProfiles.size(); ++i) {
-      if (!polishProfiles[i].apiKey.isEmpty() && !polishProfiles[i].model.isEmpty()) {
+      if (!polishProfiles[i].apiKey.isEmpty() &&
+          !polishProfiles[i].model.isEmpty()) {
         preferred = i;
         break;
       }
@@ -1841,25 +2437,24 @@ void SettingsDialog::loadWordBookJson() {
   wordBookDirty = false;
   wordTable->blockSignals(true);
   wordTable->setRowCount(0);
-  bool exists = false;
-  loadedWordBook = readRegularFile(configDir + "corrections.json", exists);
-  if (!loadedWordBook) {
-    wordBookReadable = false;
-    setFeedback("无法读取 corrections.json，为避免覆盖将不会自动改写它", "error");
-    wordTable->blockSignals(false);
-    return;
-  }
-  if (exists) {
-    if (loadedWordBook->isEmpty()) {
+  auto book = source.root.value("corrections").toObject();
+  if (!source.unified()) {
+    bool exists = false;
+    loadedWordBook = readRegularFile(configDir + "corrections.json", exists);
+    if (!loadedWordBook) {
       wordBookReadable = false;
-      setFeedback("corrections.json 为空或已损坏，为避免覆盖将不会自动改写它",
+      setFeedback("无法读取 corrections.json，为避免覆盖将不会自动改写它",
                   "error");
       wordTable->blockSignals(false);
       return;
     }
-    const auto book = QJsonDocument::fromJson(*loadedWordBook).object();
-    const auto words = book["words"].toObject();
-    if (!book["enabled"].isBool() || !book["words"].isObject() ||
+    if (!exists) {
+      wordTable->blockSignals(false);
+      return;
+    }
+    book = QJsonDocument::fromJson(*loadedWordBook).object();
+    const auto words = book.value("words").toObject();
+    if (!book.value("enabled").isBool() || !book.value("words").isObject() ||
         !std::all_of(words.begin(), words.end(),
                      [](auto v) { return v.isString(); })) {
       wordBookReadable = false;
@@ -1868,15 +2463,17 @@ void SettingsDialog::loadWordBookJson() {
       wordTable->blockSignals(false);
       return;
     }
-    wordBookEnabledCheck->setChecked(book["enabled"].toBool());
-    for (auto it = words.begin(); it != words.end(); ++it)
-      addWordRow(it.key(), it.value().toString());
   }
+  wordBookEnabledCheck->setChecked(book.value("enabled").toBool());
+  const auto words = book.value("words").toObject();
+  for (auto it = words.begin(); it != words.end(); ++it)
+    addWordRow(it.key(), it.value().toString());
+  wordBookDirty = false;
   wordTable->blockSignals(false);
 }
 
 void SettingsDialog::reloadSkins() {
-  const auto target = settings.value("skin").toString();
+  const auto target = source.skin(settings);
   const QString userDir = configDir + "themes";
   skinList->clear();
   int selected = -1;
@@ -1912,11 +2509,12 @@ void SettingsDialog::reloadSkins() {
   const auto folder = userDir.startsWith(QDir::homePath() + '/')
                           ? "~" + userDir.mid(QDir::homePath().size())
                           : userDir;
-  skinHint->setText(
-      invalid ? QString("已跳过 %1 个无效皮肤文件。自定义目录：%2")
-                    .arg(invalid)
-                    .arg(folder)
-              : "自定义皮肤目录：" + folder + "（放入符合 DESIGN.md 的 JSON 后点重新加载）");
+  skinHint->setText(invalid
+                        ? QString("已跳过 %1 个无效皮肤文件。自定义目录：%2")
+                              .arg(invalid)
+                              .arg(folder)
+                        : "自定义皮肤目录：" + folder +
+                              "（放入符合 DESIGN.md 的 JSON 后点重新加载）");
 }
 
 void SettingsDialog::updateAsrUi(const QString &provider) {
@@ -1947,7 +2545,8 @@ void SettingsDialog::updatePolishUi(bool rebuildThinking) {
   const QString proto = polishProtoCombo->currentData().toString();
   if (proto == "openai_chat") {
     polishBaseUrlEdit->setPlaceholderText(
-        "留空默认 https://api.openai.com/v1/chat/completions（也可填代理到 /v1）");
+        "留空默认 https://api.openai.com/v1/chat/completions（也可填代理到 "
+        "/v1）");
     polishModelEdit->setPlaceholderText(
         "例如：gpt-4.1-mini、o4-mini、deepseek-reasoner");
   } else if (proto == "anthropic_messages") {
@@ -1976,7 +2575,8 @@ void SettingsDialog::updatePolishUi(bool rebuildThinking) {
       polishThinkingCombo->addItem("不发送 thinking 字段 (omit)", "omit");
     } else if (proto == "openai_chat") {
       polishThinkingCombo->addItem("默认 / 不传推理参数", "disabled");
-      polishThinkingCombo->addItem("启用推理参数 (reasoning_effort)", "enabled");
+      polishThinkingCombo->addItem("启用推理参数 (reasoning_effort)",
+                                   "enabled");
     } else {
       polishThinkingCombo->addItem("关闭 Extended Thinking", "disabled");
       polishThinkingCombo->addItem("开启 Extended Thinking", "enabled");
@@ -1988,7 +2588,8 @@ void SettingsDialog::updatePolishUi(bool rebuildThinking) {
 
   const QString thinking = polishThinkingCombo->currentData().toString();
   const bool showEffort = proto == "openai_chat" && thinking == "enabled";
-  const bool showBudget = proto == "anthropic_messages" && thinking == "enabled";
+  const bool showBudget =
+      proto == "anthropic_messages" && thinking == "enabled";
   if (reasonForm) {
     reasonForm->setRowVisible(effortRow, showEffort);
     reasonForm->setRowVisible(budgetRow, showBudget);
@@ -2005,7 +2606,8 @@ void SettingsDialog::addWordRow(const QString &wrong, const QString &right) {
 void SettingsDialog::filterWordTable(const QString &query) {
   const QString q = query.trimmed();
   for (int r = 0; r < wordTable->rowCount(); ++r) {
-    const auto w = wordTable->item(r, 0) ? wordTable->item(r, 0)->text() : QString();
+    const auto w =
+        wordTable->item(r, 0) ? wordTable->item(r, 0)->text() : QString();
     const auto right =
         wordTable->item(r, 1) ? wordTable->item(r, 1)->text() : QString();
     const bool hide = !q.isEmpty() && !w.contains(q, Qt::CaseInsensitive) &&
@@ -2021,6 +2623,19 @@ void SettingsDialog::setFeedback(const QString &text, const QString &kind) {
   feedbackLabel->style()->polish(feedbackLabel);
 }
 
+static QStringList splitWords(const QString &text) {
+  const QStringList hotwordsList =
+      text.split(QRegularExpression("[,，\\r\\n]+"), Qt::SkipEmptyParts);
+  QStringList cleanWords;
+  for (const auto &w : hotwordsList) {
+    const QString t = w.trimmed();
+    if (!t.isEmpty())
+      cleanWords.append(t);
+  }
+  return cleanWords;
+}
+
+#ifndef Q_OS_WIN
 bool SettingsDialog::saveFcitxIni(QString &error) {
   if (!iniReadable) {
     selectPage(GeneralPage);
@@ -2028,8 +2643,8 @@ bool SettingsDialog::saveFcitxIni(QString &error) {
     return false;
   }
   QStringList keys;
-  for (const auto &part :
-       hotkeyEdit->text().split(QRegularExpression("[,，]+"), Qt::SkipEmptyParts)) {
+  for (const auto &part : hotkeyEdit->text().split(QRegularExpression("[,，]+"),
+                                                   Qt::SkipEmptyParts)) {
     const QString trimmed = part.trimmed();
     if (!trimmed.isEmpty())
       keys.append(trimmed);
@@ -2039,14 +2654,7 @@ bool SettingsDialog::saveFcitxIni(QString &error) {
     error = "请至少填写一个听写快捷键（例如 Alt_R 或 F8）";
     return false;
   }
-  const QStringList hotwordsList = hotwordsEdit->toPlainText().split(
-      QRegularExpression("[,，\\r\\n]+"), Qt::SkipEmptyParts);
-  QStringList cleanWords;
-  for (const auto &w : hotwordsList) {
-    const QString t = w.trimmed();
-    if (!t.isEmpty())
-      cleanWords.append(t);
-  }
+  const auto cleanWords = splitWords(hotwordsEdit->toPlainText());
 
   QList<IniSection> out;
   IniSection root;
@@ -2092,7 +2700,9 @@ bool SettingsDialog::saveFcitxIni(QString &error) {
   return writeSecureFile(fcitxPath, text.toUtf8(), error);
 }
 
-bool SettingsDialog::saveAsrJson(QString &error) {
+#endif
+
+bool SettingsDialog::saveAsrJson(QString &error, QJsonObject *config) {
   if (!asrReadable) {
     selectPage(AsrPage);
     error = "现有 asr.json 无法读取或格式损坏，请先修复后再保存";
@@ -2145,12 +2755,20 @@ bool SettingsDialog::saveAsrJson(QString &error) {
            {"device", onnxDeviceCombo->currentData().toString()},
        }},
   };
+  if (config) {
+    auto volc = doc["volcengine"].toObject();
+    volc["ark_api_key"] = volcArkKeyEdit->text().trimmed();
+    volc["speech_api_key"] = volcSpeechKeyEdit->text().trimmed();
+    doc["volcengine"] = volc;
+    (*config)["asr"] = doc;
+    return true;
+  }
   return writeSecureFile(configDir + "asr.json",
                          QJsonDocument(doc).toJson(QJsonDocument::Indented),
                          error);
 }
 
-bool SettingsDialog::savePolishJson(QString &error) {
+bool SettingsDialog::savePolishJson(QString &error, QJsonObject *config) {
   if (!polishReadable) {
     selectPage(PolishPage);
     error = "现有 ark.json 无法读取或格式损坏，请先修复后再保存";
@@ -2159,7 +2777,7 @@ bool SettingsDialog::savePolishJson(QString &error) {
   syncEditorToProfile();
   const bool wantEnable = polishEnabledCheck->isChecked();
   const QString arkPath = configDir + "ark.json";
-  const bool arkExists = QFileInfo::exists(arkPath);
+  const bool arkExists = !config && QFileInfo::exists(arkPath);
 
   int activeIdx = -1;
   bool anyConfigured = false;
@@ -2171,8 +2789,9 @@ bool SettingsDialog::savePolishJson(QString &error) {
         !p.baseUrl.startsWith("http://")) {
       selectPage(PolishPage);
       loadProfileToEditor(i);
-      error = QString("实例「%1」的 Base URL 必须以 https:// 或 http:// 开头")
-                  .arg(p.name.isEmpty() ? protocolShortLabel(p.protocol) : p.name);
+      error =
+          QString("实例「%1」的 Base URL 必须以 https:// 或 http:// 开头")
+              .arg(p.name.isEmpty() ? protocolShortLabel(p.protocol) : p.name);
       return false;
     }
     if (!p.apiKey.isEmpty() || !p.model.isEmpty() || !p.baseUrl.isEmpty() ||
@@ -2196,13 +2815,15 @@ bool SettingsDialog::savePolishJson(QString &error) {
                      ? protocolShortLabel(polishProfiles[activeIdx].protocol)
                      : polishProfiles[activeIdx].name)
               : QStringLiteral("默认");
-      error = QString("启用 AI 润色前，请为当前激活实例「%1」填写 API Key 和模型名称")
-                  .arg(label);
+      error =
+          QString(
+              "启用 AI 润色前，请为当前激活实例「%1」填写 API Key 和模型名称")
+              .arg(label);
       return false;
     }
   }
 
-  if (anyConfigured || arkExists || wantEnable) {
+  if (config || anyConfigured || arkExists || wantEnable) {
     QJsonArray arr;
     for (const auto &p : polishProfiles) {
       arr.append(QJsonObject{
@@ -2225,9 +2846,13 @@ bool SettingsDialog::savePolishJson(QString &error) {
         {"active_profile", activeProfileId},
         {"profiles", arr},
     };
-    if (!writeSecureFile(arkPath,
-                         QJsonDocument(doc).toJson(QJsonDocument::Indented),
-                         error))
+    if (config) {
+      doc["enabled"] = wantEnable;
+      (*config)["polish"] = doc;
+      return true;
+    }
+    if (!writeSecureFile(
+            arkPath, QJsonDocument(doc).toJson(QJsonDocument::Indented), error))
       return false;
   }
 
@@ -2237,7 +2862,8 @@ bool SettingsDialog::savePolishJson(QString &error) {
       error = "无法创建 VoiceType 配置目录";
       return false;
     }
-    if (!flag.exists() && !flag.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    if (!flag.exists() &&
+        !flag.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
       error = "无法开启润色开关文件 polish.enabled";
       return false;
     }
@@ -2249,8 +2875,8 @@ bool SettingsDialog::savePolishJson(QString &error) {
   return true;
 }
 
-bool SettingsDialog::saveWordBookJson(QString &error) {
-  if (!wordBookDirty)
+bool SettingsDialog::saveWordBookJson(QString &error, QJsonObject *config) {
+  if (!wordBookDirty && !config)
     return true;
   if (!wordBookReadable) {
     selectPage(WordBookPage);
@@ -2262,10 +2888,12 @@ bool SettingsDialog::saveWordBookJson(QString &error) {
   static const QRegularExpression term(
       R"(\A(?=.*\p{L})[\p{L}\p{N} _+.#-]{1,64}\z)");
   for (int row = 0; row < wordTable->rowCount(); ++row) {
-    const auto wrong =
-        wordTable->item(row, 0) ? wordTable->item(row, 0)->text().trimmed() : QString();
-    const auto right =
-        wordTable->item(row, 1) ? wordTable->item(row, 1)->text().trimmed() : QString();
+    const auto wrong = wordTable->item(row, 0)
+                           ? wordTable->item(row, 0)->text().trimmed()
+                           : QString();
+    const auto right = wordTable->item(row, 1)
+                           ? wordTable->item(row, 1)->text().trimmed()
+                           : QString();
     if (!term.match(wrong).hasMatch() || !term.match(right).hasMatch()) {
       selectPage(WordBookPage);
       wordTable->selectRow(row);
@@ -2282,42 +2910,152 @@ bool SettingsDialog::saveWordBookJson(QString &error) {
     words.insert(wrong, right);
     seen.insert(wrong.toLower());
   }
+  const QJsonObject book{{"enabled", wordBookEnabledCheck->isChecked()},
+                         {"words", words}};
+  if (config) {
+    (*config)["corrections"] = book;
+    return true;
+  }
   bool exists = false;
-  if (!loadedWordBook ||
-      readRegularFile(configDir + "corrections.json", exists) != loadedWordBook) {
+  if (!loadedWordBook || readRegularFile(configDir + "corrections.json",
+                                         exists) != loadedWordBook) {
     selectPage(WordBookPage);
     error = "错词本已在外部修改，请重新打开设置后再保存";
     return false;
   }
-  const auto data =
-      QJsonDocument(QJsonObject{{"enabled", wordBookEnabledCheck->isChecked()},
-                                {"words", words}})
-          .toJson(QJsonDocument::Indented);
-  if (!writeSecureFile(configDir + "corrections.json", data, error))
+  const auto bytes = QJsonDocument(book).toJson();
+  if (!writeSecureFile(configDir + "corrections.json", bytes, error))
     return false;
-  loadedWordBook = data;
+  loadedWordBook = bytes;
   wordBookDirty = false;
   return true;
 }
 
+#ifndef Q_OS_WIN
 void SettingsDialog::notifyFcitxReload() {
-  auto msg = QDBusMessage::createMethodCall(
-      "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1",
-      "ReloadAddonConfig");
+  if (QApplication::platformName() == "offscreen")
+    return;
+  auto msg = QDBusMessage::createMethodCall("org.fcitx.Fcitx5", "/controller",
+                                            "org.fcitx.Fcitx.Controller1",
+                                            "ReloadAddonConfig");
   msg << QStringLiteral("voicetype");
   QDBusConnection::sessionBus().call(msg, QDBus::Block, 500);
+}
+#endif
+
+void SettingsDialog::applied() {
+#ifndef Q_OS_WIN
+  notifyFcitxReload();
+#endif
+  setFeedback("配置已保存", "ok");
+  emit settingsApplied();
+}
+
+bool SettingsDialog::collectConfig(QJsonObject &doc, QString &error) {
+  error = source.error;
+  if (!error.isEmpty())
+    return false;
+  doc = source.root;
+  doc["schema_version"] = 1;
+  auto general = doc.value("general").toObject();
+  general["hotwords"] =
+      QJsonArray::fromStringList(splitWords(hotwordsEdit->toPlainText()));
+  general["context"] = contextEdit->text().trimmed();
+#ifdef Q_OS_WIN
+  if (!VoiceConfig::hotkey(hotkeyEdit->text()) ||
+      injectionMode->currentIndex() < 0) {
+    selectPage(GeneralPage);
+    error = "请检查快捷键及文本输入方式";
+    return false;
+  }
+  general["hotkey"] = hotkeyEdit->text().trimmed();
+  const auto device = audioDevices->currentText().trimmed();
+  general["audio_device"] =
+      device == audioDevices->itemText(0) ? QString() : device;
+  general["audio_pre_roll"] = preRoll->isChecked();
+  general["injection_mode"] = injectionMode->currentData().toString();
+#else
+  // Fcitx owns the local binding and device; keep the portable settings intact.
+  if (!source.unified() && !iniReadable) {
+    error = "无法读取 Fcitx5 配置，拒绝导出";
+    return false;
+  }
+  if (!general.contains("hotkey"))
+    general["hotkey"] = "F8";
+  if (!general.contains("audio_device"))
+    general["audio_device"] = "";
+  if (!general.contains("audio_pre_roll"))
+    general["audio_pre_roll"] = false;
+  if (!general.contains("injection_mode"))
+    general["injection_mode"] = "unicode";
+#endif
+  doc["general"] = general;
+  auto ui = doc.value("ui").toObject();
+  ui["skin"] = skinName(source.skin(settings));
+  if (ui.value("skin").toString().isEmpty())
+    ui["skin"] = "classic";
+  ui["settings_theme"] = themeMode;
+  doc["ui"] = ui;
+  return saveAsrJson(error, &doc) && savePolishJson(error, &doc) &&
+         saveWordBookJson(error, &doc);
+}
+
+bool SettingsDialog::exportConfig(const QString &path, QString &error) {
+  QJsonObject doc;
+  if (!collectConfig(doc, error))
+    return false;
+  if (QFileInfo(path).absoluteFilePath().compare(
+          QFileInfo(source.path).absoluteFilePath(), Qt::CaseInsensitive) ==
+      0) {
+    error = "请选择其他导出位置，不要覆盖当前配置";
+    return false;
+  }
+  readConfigFile(path, error);
+  return error.isEmpty() && writeConfigFile(path, doc, error);
+}
+
+bool SettingsDialog::importConfig(const QString &path, QString &error) {
+  const auto doc = readConfigFile(path, error);
+  if (doc.isEmpty()) {
+    if (error.isEmpty())
+      error = "找不到要导入的配置";
+    return false;
+  }
+#ifdef Q_OS_WIN
+  const auto general = doc["general"].toObject();
+  const auto mode = general["injection_mode"].toString("unicode");
+  if (!VoiceConfig::hotkey(general["hotkey"].toString("F8")) ||
+      (mode != "unicode" && mode != "clipboard")) {
+    error = "无法识别配置中的快捷键或文本输入方式";
+    return false;
+  }
+#endif
+  if (!source.save(doc, error))
+    return false;
+  emit skinChanged();
+  applied();
+  return true;
 }
 
 bool SettingsDialog::saveAll() {
   QString error;
-  if (!saveFcitxIni(error) || !saveAsrJson(error) || !savePolishJson(error) ||
-      !saveWordBookJson(error)) {
+  if (source.unified()) {
+    QJsonObject doc;
+    if (!collectConfig(doc, error) || !source.save(doc, error)) {
+      setFeedback(error, "error");
+      return false;
+    }
+#ifndef Q_OS_WIN
+  } else if (VoiceConfig(configDir).unified()) {
+    setFeedback("配置来源已更改，请重新打开设置", "error");
+    return false;
+  } else if (!saveFcitxIni(error) || !saveAsrJson(error) ||
+             !savePolishJson(error) || !saveWordBookJson(error)) {
     setFeedback(error, "error");
     return false;
+#endif
   }
-  notifyFcitxReload();
-  setFeedback("已保存全部配置并通知 Fcitx5 重载", "ok");
-  emit settingsApplied();
+  applied();
   return true;
 }
 
@@ -2340,8 +3078,8 @@ void SettingsDialog::testPolishConnection() {
   req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                    QNetworkRequest::ManualRedirectPolicy);
-  req.setTransferTimeout(
-      std::clamp(polishTimeoutMaxSpin->value(), 5, 60) * 1000);
+  req.setTransferTimeout(std::clamp(polishTimeoutMaxSpin->value(), 5, 60) *
+                         1000);
 
   QJsonObject body;
   const QString sys =
@@ -2352,12 +3090,14 @@ void SettingsDialog::testPolishConnection() {
   if (proto == "anthropic_messages") {
     req.setRawHeader("x-api-key", apiKey.toUtf8());
     req.setRawHeader("anthropic-version", "2023-06-01");
-    int maxTokens = polishMaxTokensSpin->value() > 0 ? polishMaxTokensSpin->value() : 2048;
+    int maxTokens =
+        polishMaxTokensSpin->value() > 0 ? polishMaxTokensSpin->value() : 2048;
     body["model"] = model;
     body["system"] = sys;
-    body["messages"] = QJsonArray{QJsonObject{{"role", "user"}, {"content", sample}}};
+    body["messages"] =
+        QJsonArray{QJsonObject{{"role", "user"}, {"content", sample}}};
     if (thinking == "enabled") {
-      const int budget = polishBudgetSpin->value();
+      const int budget = std::max(1024, polishBudgetSpin->value());
       maxTokens = std::max(maxTokens, budget + 1024);
       body["thinking"] =
           QJsonObject{{"type", "enabled"}, {"budget_tokens", budget}};
@@ -2390,54 +3130,61 @@ void SettingsDialog::testPolishConnection() {
   testPolishStatus->setText("正在请求 " + endpoint + " …");
   auto timer = std::make_shared<QElapsedTimer>();
   timer->start();
-  auto *reply = network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-  connect(reply, &QNetworkReply::finished, this,
-          [this, reply, proto, timer, testedId] {
-    reply->deleteLater();
-    testPolishBtn->setEnabled(true);
-    const bool sameProfile =
-        editingProfileIdx >= 0 && editingProfileIdx < polishProfiles.size() &&
-        polishProfiles[editingProfileIdx].id == testedId;
-    if (!sameProfile)
-      return;
-    const int status =
-        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const auto payload = reply->readAll();
-    if (reply->error() != QNetworkReply::NoError) {
-      const QString snippet =
-          QString::fromUtf8(payload.left(180)).simplified();
-      testPolishStatus->setText(
-          QString("连接失败（HTTP %1）：%2")
-              .arg(status)
-              .arg(snippet.isEmpty() ? reply->errorString() : snippet));
-      return;
-    }
-    const auto obj = QJsonDocument::fromJson(payload).object();
-    QString text;
-    if (proto == "anthropic_messages") {
-      for (const auto &blk : obj["content"].toArray()) {
-        if (blk.toObject()["type"].toString() == "text")
-          text += blk.toObject()["text"].toString();
-      }
-    } else {
-      text = obj["choices"].toArray().at(0).toObject()["message"]
-                 .toObject()["content"]
-                 .toString();
-    }
-    text = text.trimmed();
-    static const QRegularExpression thinkBlock(
-        R"(\A<(?:think|thinking)>[\s\S]*?</(?:think|thinking)>\s*)");
-    text.remove(thinkBlock);
-    text = text.trimmed();
-    if (text.isEmpty()) {
-      testPolishStatus->setText("已收到 200 响应，但未解析出正文，请核对协议与模型名");
-    } else {
-      testPolishStatus->setText(
-          QString("连接成功（%1 秒）→ %2")
-              .arg(timer->elapsed() / 1000.0, 0, 'f', 2)
-              .arg(text.left(60)));
-    }
-  });
+  auto *reply =
+      network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+  connect(
+      reply, &QNetworkReply::finished, this,
+      [this, reply, proto, timer, testedId] {
+        reply->deleteLater();
+        testPolishBtn->setEnabled(true);
+        const bool sameProfile =
+            editingProfileIdx >= 0 &&
+            editingProfileIdx < polishProfiles.size() &&
+            polishProfiles[editingProfileIdx].id == testedId;
+        if (!sameProfile)
+          return;
+        const int status =
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto payload = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError) {
+          const QString snippet =
+              QString::fromUtf8(payload.left(180)).simplified();
+          testPolishStatus->setText(
+              QString("连接失败（HTTP %1）：%2")
+                  .arg(status)
+                  .arg(snippet.isEmpty() ? reply->errorString() : snippet));
+          return;
+        }
+        const auto obj = QJsonDocument::fromJson(payload).object();
+        QString text;
+        if (proto == "anthropic_messages") {
+          for (const auto &blk : obj["content"].toArray()) {
+            if (blk.toObject()["type"].toString() == "text")
+              text += blk.toObject()["text"].toString();
+          }
+        } else {
+          text = obj["choices"]
+                     .toArray()
+                     .at(0)
+                     .toObject()["message"]
+                     .toObject()["content"]
+                     .toString();
+        }
+        text = text.trimmed();
+        static const QRegularExpression thinkBlock(
+            R"(\A<(?:think|thinking)>[\s\S]*?</(?:think|thinking)>\s*)");
+        text.remove(thinkBlock);
+        text = text.trimmed();
+        if (text.isEmpty()) {
+          testPolishStatus->setText(
+              "已收到 200 响应，但未解析出正文，请核对协议与模型名");
+        } else {
+          testPolishStatus->setText(
+              QString("连接成功（%1 秒）→ %2")
+                  .arg(timer->elapsed() / 1000.0, 0, 'f', 2)
+                  .arg(text.left(60)));
+        }
+      });
 }
 
 static QString ensureSlash(QString dir) {
@@ -2478,12 +3225,62 @@ static bool validWordBookObject(const QJsonObject &obj) {
                      [](const QJsonValue &v) { return v.isString(); });
 }
 
-QList<QuickProfileItem>
-SettingsDialog::readQuickProfiles(const QString &voiceConfigDir) {
-  QList<QuickProfileItem> out;
+static bool updateField(VoiceConfig &source, const QString &section,
+                        const QString &key, const QJsonValue &value,
+                        QString &error) {
+  auto doc = source.root;
+  doc["schema_version"] = 1;
+  auto obj = doc.value(section).toObject();
+  obj[key] = value;
+  doc[section] = obj;
+  return source.save(doc, error);
+}
+
+std::optional<bool> SettingsDialog::readPolishEnabled(const QString &dir) {
+  const VoiceConfig source(dir);
+  if (!source.error.isEmpty())
+    return {};
+  if (source.unified())
+    return source.root["polish"].toObject()["enabled"].toBool();
+  return QFileInfo::exists(ensureSlash(dir) + "polish.enabled");
+}
+
+bool SettingsDialog::togglePolishEnabled(const QString &dir, bool enabled,
+                                         QString &error) {
+  VoiceConfig source(dir);
+  if (source.unified())
+    return updateField(source, "polish", "enabled", enabled, error);
+  QFile flag(ensureSlash(dir) + "polish.enabled");
+  if (enabled == flag.exists())
+    return true;
+  if (enabled ? (QFileInfo::exists(ensureSlash(dir) + "ark.json") &&
+                 flag.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+              : flag.remove())
+    return true;
+  error = "无法切换 AI 润色";
+  return false;
+}
+
+static std::optional<QJsonObject> quickProfiles(const VoiceConfig &source) {
+  if (!source.error.isEmpty())
+    return {};
+  if (source.unified()) {
+    const auto polish = source.root["polish"].toObject();
+    if (!polish.contains("profiles"))
+      return {};
+    return polish;
+  }
   bool exists = false;
-  const auto obj = readRegularJsonObject(ensureSlash(voiceConfigDir) + "ark.json", exists);
-  if (!obj || !exists)
+  const auto obj = readRegularJsonObject(
+      QFileInfo(source.path).dir().filePath("ark.json"), exists);
+  return exists ? obj : std::nullopt;
+}
+
+QList<QuickProfileItem>
+    SettingsDialog::readQuickProfiles(const QString &voiceConfigDir) {
+  QList<QuickProfileItem> out;
+  const auto obj = quickProfiles(VoiceConfig(voiceConfigDir));
+  if (!obj)
     return out;
   if (obj->contains("profiles") && (*obj)["profiles"].isArray()) {
     const QString activeId = (*obj)["active_profile"].toString().trimmed();
@@ -2503,8 +3300,7 @@ SettingsDialog::readQuickProfiles(const QString &voiceConfigDir) {
       item.model = p["model"].toString().trimmed();
       item.configured =
           !p["api_key"].toString().trimmed().isEmpty() && !item.model.isEmpty();
-      item.active =
-          activeId.isEmpty() ? out.isEmpty() : (item.id == activeId);
+      item.active = activeId.isEmpty() ? out.isEmpty() : (item.id == activeId);
       out.append(item);
     }
     return out;
@@ -2530,10 +3326,9 @@ bool SettingsDialog::switchActivePolishProfile(const QString &voiceConfigDir,
     error = "无效的润色实例 ID";
     return false;
   }
-  const QString path = ensureSlash(voiceConfigDir) + "ark.json";
-  bool exists = false;
-  auto obj = readRegularJsonObject(path, exists);
-  if (!obj || !exists) {
+  VoiceConfig source(voiceConfigDir);
+  auto obj = quickProfiles(source);
+  if (!obj) {
     error = "请先在详细设置中配置 AI 润色";
     return false;
   }
@@ -2541,24 +3336,33 @@ bool SettingsDialog::switchActivePolishProfile(const QString &voiceConfigDir,
     return true;
   }
   const auto arr = (*obj)["profiles"].toArray();
-  const bool found = std::any_of(arr.begin(), arr.end(), [&](const QJsonValue &v) {
-    return v.isObject() &&
-           v.toObject()["id"].toString().trimmed() == targetId;
-  });
+  const bool found =
+      std::any_of(arr.begin(), arr.end(), [&](const QJsonValue &v) {
+        return v.isObject() &&
+               v.toObject()["id"].toString().trimmed() == targetId;
+      });
   if (!found) {
     error = "未找到指定的润色实例";
     return false;
   }
+  if (source.unified())
+    return updateField(source, "polish", "active_profile", targetId, error);
+  const QString path = ensureSlash(voiceConfigDir) + "ark.json";
   (*obj)["active_profile"] = targetId;
   return writeOwnerOnlyFile(
       path, QJsonDocument(*obj).toJson(QJsonDocument::Indented), error);
 }
 
 std::optional<bool>
-SettingsDialog::readWordBookEnabled(const QString &voiceConfigDir) {
+    SettingsDialog::readWordBookEnabled(const QString &voiceConfigDir) {
+  const VoiceConfig source(voiceConfigDir);
+  if (!source.error.isEmpty())
+    return {};
+  if (source.unified())
+    return source.root["corrections"].toObject()["enabled"].toBool();
   bool exists = false;
-  const auto obj =
-      readRegularJsonObject(ensureSlash(voiceConfigDir) + "corrections.json", exists);
+  const auto obj = readRegularJsonObject(
+      ensureSlash(voiceConfigDir) + "corrections.json", exists);
   if (!obj)
     return std::nullopt;
   if (!exists)
@@ -2570,6 +3374,9 @@ SettingsDialog::readWordBookEnabled(const QString &voiceConfigDir) {
 
 bool SettingsDialog::toggleWordBookEnabled(const QString &voiceConfigDir,
                                            bool enabled, QString &error) {
+  VoiceConfig source(voiceConfigDir);
+  if (source.unified())
+    return updateField(source, "corrections", "enabled", enabled, error);
   const QString path = ensureSlash(voiceConfigDir) + "corrections.json";
   bool exists = false;
   auto obj = readRegularJsonObject(path, exists);

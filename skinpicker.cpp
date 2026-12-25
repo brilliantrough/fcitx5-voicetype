@@ -1,4 +1,5 @@
 #include "skinpicker.h"
+#include "settingsdialog.h"
 #include <QDir>
 #include <QPainter>
 #include <QPushButton>
@@ -17,7 +18,8 @@ static QIcon preview(const Skin &skin, qreal ratio) {
   painter.save();
   painter.translate(0, (56 - skin.height) / 2.0);
   const auto idleRow = skin.layout(view);
-  const qreal idleScale = std::min(1.0, 178.0 / std::max(1, idleRow.size.width()));
+  const qreal idleScale =
+      std::min(1.0, 178.0 / std::max(1, idleRow.size.width()));
   painter.scale(idleScale, idleScale);
   skin.paint(painter, idleRow, view);
   painter.restore();
@@ -35,8 +37,8 @@ static QIcon preview(const Skin &skin, qreal ratio) {
   return icon;
 }
 
-SkinPicker::SkinPicker(QSettings &settings, const QString &directory)
-    : settings(settings), directory(directory) {
+SkinPicker::SkinPicker(QSettings &prefs, const QString &folder)
+    : settings(prefs), directory(folder) {
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(18, 16, 18, 18);
   auto *header = new QHBoxLayout;
@@ -60,15 +62,23 @@ SkinPicker::SkinPicker(QSettings &settings, const QString &directory)
   connect(close, &QPushButton::clicked, this, &SkinPicker::back);
   connect(&list, &QListWidget::itemClicked, this,
           [this](QListWidgetItem *item) {
+            VoiceConfig config(QFileInfo(directory).absolutePath());
+            QString error;
+            if (!config.setUi(settings, "skin",
+                              item->data(Qt::UserRole).toString(), error)) {
+              hint.setText(error);
+              list.setCurrentRow(selected);
+              return;
+            }
             selected = list.row(item);
-            this->settings.setValue("skin", item->data(Qt::UserRole));
             emit changed();
           });
   reload();
 }
 
 void SkinPicker::reload() {
-  const auto target = settings.value("skin").toString();
+  const auto target =
+      VoiceConfig(QFileInfo(directory).absolutePath()).skin(settings);
   list.clear();
   skins.clear();
   selected = -1;
@@ -87,9 +97,9 @@ void SkinPicker::reload() {
       const QString id =
           (dir == directory ? "user/" : "builtin/") + file.fileName();
       if (id == "builtin/classic.json")
-        fallback = skins.size();
+        fallback = static_cast<int>(skins.size());
       if (id == target)
-        selected = skins.size();
+        selected = static_cast<int>(skins.size());
       skins.append(*skin);
       auto *item = new QListWidgetItem(preview(*skin, devicePixelRatioF()),
                                        skin->name, &list);

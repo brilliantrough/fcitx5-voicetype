@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include "win_injector.h"
 #include "win_secfile.h"
+#include <aclapi.h>
 #include <map>
 #else
 #include <cstdlib>
@@ -33,6 +34,27 @@ void require(bool ok, const std::string &message) {
     throw std::runtime_error(message);
 }
 
+#ifdef _WIN32
+void checkPrivateAcl(const fs::path &path) {
+  PACL acl = nullptr;
+  PSID owner = nullptr;
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  require(GetNamedSecurityInfoW(
+              path.c_str(), SE_FILE_OBJECT,
+              OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
+              nullptr, &acl, nullptr, &sd) == ERROR_SUCCESS,
+          "cannot inspect private configuration");
+  void *entry = nullptr;
+  const bool single = acl && acl->AceCount == 1 && GetAce(acl, 0, &entry);
+  const auto ace = static_cast<ACCESS_ALLOWED_ACE *>(entry);
+  const bool ownerOnly = single &&
+                         ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                         EqualSid(owner, &ace->SidStart);
+  LocalFree(sd);
+  require(ownerOnly, "directory/file granted another SID access");
+}
+#endif
+
 void configure(const std::string &name) {
   const std::string doc =
       R"({"schema_version":1,"general":{"hotwords":["Qt"],"context":"single-context"},
@@ -46,6 +68,8 @@ void configure(const std::string &name) {
 #ifdef _WIN32
   std::string error, bytes;
   require(writePrivateFileAtomic(file, doc, error), error);
+  checkPrivateAcl(file.parent_path());
+  checkPrivateAcl(file);
   require(verifyPrivateFile(file, error) &&
               readPrivateFile(file, bytes, error) && bytes == doc,
           "secure file roundtrip");

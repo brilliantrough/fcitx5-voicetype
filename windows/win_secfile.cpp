@@ -30,9 +30,8 @@ bool plain(HANDLE file, bool directory) {
 
 struct Security {
   alignas(TOKEN_USER) BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
-  alignas(DWORD) BYTE system[SECURITY_MAX_SID_SIZE]{};
-  alignas(ACL) BYTE acl[sizeof(ACL) + 2 * (sizeof(ACCESS_ALLOWED_ACE) +
-                                           SECURITY_MAX_SID_SIZE)]{};
+  alignas(ACL) BYTE
+      acl[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE]{};
   SECURITY_DESCRIPTOR descriptor{};
   SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), &descriptor,
                                  FALSE};
@@ -42,15 +41,13 @@ struct Security {
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw))
       return false;
     Handle token(raw);
-    DWORD needed = 0, length = sizeof(system);
+    DWORD needed = 0;
     auto list = reinterpret_cast<PACL>(acl);
     // SE_DACL_PROTECTED is the creation-time equivalent of
     // PROTECTED_DACL_SECURITY_INFORMATION. Never publish an inherited ACL.
     return GetTokenInformation(raw, TokenUser, user, sizeof(user), &needed) &&
-           CreateWellKnownSid(WinLocalSystemSid, nullptr, system, &length) &&
            InitializeAcl(list, sizeof(acl), ACL_REVISION) &&
            AddAccessAllowedAce(list, ACL_REVISION, FILE_ALL_ACCESS, sid()) &&
-           AddAccessAllowedAce(list, ACL_REVISION, FILE_ALL_ACCESS, system) &&
            InitializeSecurityDescriptor(&descriptor,
                                         SECURITY_DESCRIPTOR_REVISION) &&
            SetSecurityDescriptorOwner(&descriptor, sid(), FALSE) &&
@@ -74,21 +71,13 @@ struct Security {
         !GetSecurityDescriptorControl(sd, &control, &revision) ||
         !(control & SE_DACL_PROTECTED))
       return false;
-    bool granted = false;
-    for (DWORD i = 0; i < list->AceCount; ++i) {
-      void *ptr = nullptr;
-      if (!GetAce(list, i, &ptr))
-        return false;
-      auto ace = static_cast<ACCESS_ALLOWED_ACE *>(ptr);
-      if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE ||
-          ace->Header.AceFlags != 0 || ace->Mask != FILE_ALL_ACCESS)
-        return false;
-      if (EqualSid(&ace->SidStart, sid()))
-        granted = true;
-      else if (!EqualSid(&ace->SidStart, system))
-        return false;
-    }
-    return granted;
+    void *ptr = nullptr;
+    if (list->AceCount != 1 || !GetAce(list, 0, &ptr))
+      return false;
+    const auto ace = static_cast<ACCESS_ALLOWED_ACE *>(ptr);
+    return ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+           ace->Header.AceFlags == 0 && ace->Mask == FILE_ALL_ACCESS &&
+           EqualSid(&ace->SidStart, sid());
   }
 };
 
@@ -108,8 +97,8 @@ bool valid(const Path &path) {
 
 // Keep ancestors open without FILE_SHARE_DELETE during inspection and
 // replacement.
-bool pin(const Path &path, std::vector<Handle> &parents,
-         Security *create = nullptr) {
+bool pin(const Path &path, std::vector<Handle> &parents, Security &security,
+         bool create = false) {
   if (!valid(path))
     return false;
   Path cursor = path.root_path();
@@ -119,13 +108,17 @@ bool pin(const Path &path, std::vector<Handle> &parents,
         create && cursor == path.parent_path() &&
         GetFileAttributesW(cursor.c_str()) == INVALID_FILE_ATTRIBUTES &&
         GetLastError() == ERROR_FILE_NOT_FOUND;
-    if (missing && !CreateDirectoryW(cursor.c_str(), &create->attributes))
+    if (missing && !CreateDirectoryW(cursor.c_str(), &security.attributes))
       return false;
+    // A user-selected export directory need not be owned by VoiceType.
+    const bool privateDir =
+        missing || (cursor == path.parent_path() &&
+                    _wcsicmp(part.c_str(), L"VoiceType") == 0);
     auto dir =
-        openFile(cursor, FILE_READ_ATTRIBUTES | (missing ? READ_CONTROL : 0),
+        openFile(cursor, FILE_READ_ATTRIBUTES | (privateDir ? READ_CONTROL : 0),
                  FILE_FLAG_BACKUP_SEMANTICS);
     if (!dir || !plain(dir.get(), true) ||
-        (missing && !create->privateAcl(dir.get())))
+        (privateDir && !security.privateAcl(dir.get())))
       return false;
     parents.push_back(std::move(dir));
   }
@@ -160,7 +153,8 @@ bool verifyPrivateFile(const Path &path, std::string &error) {
   Security security;
   std::vector<Handle> parents;
   error.clear();
-  if (security.init() && pin(path, parents) && checked(path, security))
+  if (security.init() && pin(path, parents, security) &&
+      checked(path, security))
     return true;
   error = "配置路径、文件所有者或私有 DACL 检查失败";
   return false;
@@ -171,7 +165,7 @@ bool readPrivateFile(const Path &path, std::string &bytes, std::string &error) {
   std::vector<Handle> parents;
   bytes.clear();
   error = "无法安全读取配置，请检查路径和私有 DACL";
-  if (!security.init() || !pin(path, parents))
+  if (!security.init() || !pin(path, parents, security))
     return false;
   auto file = checked(path, security);
   LARGE_INTEGER size{};
@@ -195,7 +189,7 @@ bool writePrivateFileAtomic(const Path &path, std::string_view bytes,
   std::vector<Handle> parents;
   error = "配置路径或私有 DACL 不安全";
   if (bytes.size() > MAXDWORD || !security.init() ||
-      !pin(path, parents, &security))
+      !pin(path, parents, security, true))
     return false;
   if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
     if (!checked(path, security))

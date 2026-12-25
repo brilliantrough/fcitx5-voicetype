@@ -239,9 +239,13 @@ async fn stream(
                     let chunk = chunk?;
                     pcm.extend_from_slice(&chunk);
                     if pcm.len() - metered >= 1600 {
-                        let peak = pcm[metered..].chunks_exact(2)
-                            .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs())
-                            .max().unwrap_or(0);
+                        let peak = pcm[metered..]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|&s| i16::from_le_bytes(s).unsigned_abs())
+                            .max()
+                            .unwrap_or(0);
                         on_event(Event::Level(i32::from(peak) * 100 / 32768));
                         metered = pcm.len();
                     }

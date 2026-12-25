@@ -8,7 +8,6 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusServiceWatcher>
 #include <QElapsedTimer>
-#include <QFile>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -49,7 +48,6 @@ class Bar : public QWidget {
   const QString fcitxConfig =
       QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) +
       "/fcitx5/conf/voicetype.conf";
-  QFile enabled{config + "polish.enabled"};
   QWidget preview{nullptr, Qt::FramelessWindowHint | Qt::Tool |
                                Qt::WindowDoesNotAcceptFocus |
                                Qt::WindowTransparentForInput};
@@ -69,7 +67,7 @@ class Bar : public QWidget {
   QPointer<SettingsDialog> activeSettings;
 
   void syncBarLabels() {
-    view.polish = enabled.exists();
+    view.polish = SettingsDialog::readPolishEnabled(config).value_or(false);
     const auto profiles = SettingsDialog::readQuickProfiles(config);
     QString label;
     if (!view.polish) {
@@ -100,39 +98,8 @@ class Bar : public QWidget {
   }
 
   void applyQuickMenuStyle() {
-    const bool dark = SettingsDialog::resolveDarkTheme(settings);
-    const QString bg = dark ? "#161920" : "#ffffff";
-    const QString border = dark ? "#2a303d" : "#e2e6ec";
-    const QString divider = dark ? "#232834" : "#eef0f4";
-    const QString text = dark ? "#f4f4f5" : "#18181b";
-    const QString muted = dark ? "#9ca3af" : "#64748b";
-    const QString hover = dark ? "#212734" : "#f3f5f8";
-    const QString accent = dark ? "#3b82f6" : "#2563eb";
-    const QString accentSoft = dark ? "#172554" : "#eff6ff";
-    const QString readyBg = dark ? "#052e16" : "#ecfdf5";
-    const QString readyText = dark ? "#4ade80" : "#047857";
-    const QString offBg = dark ? "#242936" : "#f1f5f9";
-
-    quickMenu.setStyleSheet(QStringLiteral(
-        "QFrame#quickCard{background:%1;border:1px solid %2;border-radius:12px;}"
-        "QLabel{color:%4;background:transparent;font-family:'Inter','Noto Sans CJK SC','Sans Serif';font-size:12.5px;}"
-        "QLabel#menuTitle{font-size:13px;font-weight:600;}"
-        "QLabel[muted=\"true\"]{color:%5;font-size:11.5px;}"
-        "QLabel[section=\"true\"]{color:%5;font-size:11px;font-weight:600;padding:2px 6px;}"
-        "QLabel[pill=\"on\"]{background:%9;color:%10;border-radius:8px;padding:1px 7px;font-size:11px;font-weight:600;}"
-        "QLabel[pill=\"off\"]{background:%11;color:%5;border-radius:8px;padding:1px 7px;font-size:11px;}"
-        "QFrame#divider{background:%3;max-height:1px;min-height:1px;border:0;}"
-        "QPushButton[menuRow=\"true\"]{background:transparent;color:%4;border:0;border-radius:8px;padding:6px 8px;text-align:left;font-size:12.5px;}"
-        "QPushButton[menuRow=\"true\"]:hover{background:%6;}"
-        "QPushButton[menuRow=\"true\"][active=\"true\"]{background:%8;color:%7;font-weight:600;}"
-        "QPushButton#closeBtn{background:transparent;color:%5;border:0;border-radius:6px;padding:2px 6px;font-size:13px;}"
-        "QPushButton#closeBtn:hover{background:%6;color:%4;}"
-        "QPushButton#openSettingsBtn{background:%7;color:#ffffff;border:0;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:600;}"
-        "QPushButton#openSettingsBtn:hover{background:%12;}")
-                                .arg(bg, border, divider, text, muted, hover,
-                                     accent, accentSoft, readyBg)
-                                .arg(readyText, offBg,
-                                     dark ? "#60a5fa" : "#1d4ed8"));
+    quickMenu.setStyleSheet(
+        SettingsDialog::quickMenuStyle(VoiceConfig(config), settings));
   }
 
   void setupQuickMenu() {
@@ -186,17 +153,13 @@ class Bar : public QWidget {
   }
 
   void togglePolishFlag() {
-    if (enabled.exists()) {
-      if (!enabled.remove()) {
-        message("切换失败");
-        return;
-      }
-    } else if (!QFile::exists(config + "ark.json")) {
+    const auto on = SettingsDialog::readPolishEnabled(config);
+    if (on && !*on && SettingsDialog::readQuickProfiles(config).isEmpty()) {
       openSettings(SettingsDialog::PolishPage);
       return;
-    } else if (enabled.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-      enabled.close();
-    } else {
+    }
+    QString error;
+    if (!on || !SettingsDialog::togglePolishEnabled(config, !*on, error)) {
       message("切换失败");
       return;
     }
@@ -242,9 +205,10 @@ class Bar : public QWidget {
     addMenuDivider();
 
     // Quick toggles
-    const bool polishOn = enabled.exists();
-    auto *polishRow =
-        addToggleMenuRow("AI 文本润色", polishOn, polishOn ? "已开启" : "已关闭");
+    const bool polishOn =
+        SettingsDialog::readPolishEnabled(config).value_or(false);
+    auto *polishRow = addToggleMenuRow("AI 文本润色", polishOn,
+                                       polishOn ? "已开启" : "已关闭");
     connect(polishRow, &QPushButton::clicked, this, [this] {
       togglePolishFlag();
       QTimer::singleShot(0, this, [this] {
@@ -255,9 +219,9 @@ class Bar : public QWidget {
 
     const auto wbState = SettingsDialog::readWordBookEnabled(config);
     const bool wbOn = wbState.value_or(false);
-    auto *wbRow = addToggleMenuRow(
-        "本地错词本", wbOn,
-        !wbState ? "配置异常" : (wbOn ? "已开启" : "已关闭"));
+    auto *wbRow =
+        addToggleMenuRow("本地错词本", wbOn,
+                         !wbState ? "配置异常" : (wbOn ? "已开启" : "已关闭"));
     connect(wbRow, &QPushButton::clicked, this, [this, wbState, wbOn] {
       if (!wbState) {
         openSettings(SettingsDialog::WordBookPage);
@@ -327,7 +291,8 @@ class Bar : public QWidget {
 
     addMenuDivider();
 
-    // Recent dictation comparison shortcut -> opens unified SettingsDialog ComparePage
+    // Recent dictation comparison shortcut -> opens unified SettingsDialog
+    // ComparePage
     auto *cmpBtn = new QPushButton;
     cmpBtn->setProperty("menuRow", true);
     cmpBtn->setFocusPolicy(Qt::NoFocus);
@@ -460,27 +425,7 @@ private slots:
 
   void delivered(const QString &raw, const QString &text, const QString &reason,
                  uint ms) {
-    static const QHash<QString, QString> labels{
-        {"edited", "润色完成"},     {"unchanged", "原文无需修改"},
-        {"skipped", "跳过润色"},    {"raw", "原文模式"},
-        {"draft", "仅收到草稿"},    {"timeout", "润色超时"},
-        {"rejected", "未通过检查"}, {"config", "配置异常"},
-        {"api", "接口异常"}};
-    recent.raw = raw;
-    recent.committed = text;
-    const bool corrected = reason.startsWith("corrected:");
-    const auto result = reason.section(':', -1);
-    recent.summary = labels.value(result, "已用原文");
-    if (corrected) {
-      recent.summary = result == "raw" || result == "unchanged"
-                           ? "错词已纠正"
-                           : "已纠错 · " + recent.summary;
-    }
-    if (result != "raw" && result != "draft") {
-      if (!corrected && result != "edited" && result != "unchanged")
-        recent.summary += " · 已用原文";
-      recent.summary += QString(" · %1 秒").arg(ms / 1000.0, 0, 'f', 2);
-    }
+    recent = RecentComparison::fromDelivery(raw, text, reason, ms);
     if (activeSettings)
       activeSettings->setRecentComparison(recent);
     if (view.mode == "idle" && reason != "raw") {
@@ -563,10 +508,11 @@ private:
       activeSettings->activateWindow();
       return;
     }
-    SettingsDialog dialog(settings, config, fcitxConfig,
-                          view.mode != "offline", recent);
+    SettingsDialog dialog(settings, config, fcitxConfig, view.mode != "offline",
+                          recent);
     activeSettings = &dialog;
-    connect(&dialog, &SettingsDialog::skinChanged, &picker, &SkinPicker::reload);
+    connect(&dialog, &SettingsDialog::skinChanged, &picker,
+            &SkinPicker::reload);
     connect(&dialog, &SettingsDialog::comparisonCleared, this, [this] {
       recent = {};
       notice.stop();
@@ -661,7 +607,6 @@ public:
   }
   void paintBar(QWidget &window) {
     QPainter p(&window);
-    view.polish = !row.polish.isEmpty() && enabled.exists();
     if (view.mode == "recording")
       view.seconds = elapsed.elapsed() / 1000;
     picker.current().paint(p, row, view);
