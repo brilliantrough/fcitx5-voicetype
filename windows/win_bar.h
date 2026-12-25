@@ -77,5 +77,6 @@ private:
 #endif
   SessionController controller_{*this};
   std::unique_ptr<WinHotkeyHook> hook_;
+  UpdateManager updater_;
 };
 } // namespace vt

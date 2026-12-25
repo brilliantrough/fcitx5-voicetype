@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt', 'Cargo.toml',
            'Cargo.lock', 'bar.cpp', 'barposition.h', 'wordbook.h', 'settingsdialog.h',
-           'settingsdialog.cpp', 'fcitx5/voicetype.conf',
+           'settingsdialog.cpp', 'updater.h', 'updater.cpp', 'fcitx5/voicetype.conf',
            'skin.cpp', 'skin.h', 'skinpicker.cpp', 'skinpicker.h', 'scripts/check-skins.cpp',
            'themes/classic.json', 'themes/jade.json', 'themes/mist.json',
            'scripts/check', 'scripts/check-input', 'scripts/check-input.py',

@@ -7,6 +7,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMessageBox>
+#include <QNetworkProxyFactory>
 #include <QScopeGuard>
 #ifdef VOICETYPE_FIXTURE
 #include "win_secfile.h"
@@ -90,6 +91,7 @@ int main(int argc, char **argv) {
   app.setOrganizationName("VoiceType");
   app.setApplicationName(instance);
   vt::applyAppFont(app);
+  QNetworkProxyFactory::setUseSystemConfiguration(true);
   QCommandLineParser args;
   args.addOption({"settings", "打开设置"});
 #ifdef VOICETYPE_FIXTURE

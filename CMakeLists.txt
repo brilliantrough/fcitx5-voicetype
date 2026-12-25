@@ -43,8 +43,9 @@ if(WIN32)
         ws2_32 bcrypt advapi32 userenv ntdll secur32 crypt32 ncrypt iphlpapi ole32
         oleaut32 propsys winmm user32 gdi32 shell32 uiautomationcore uuid runtimeobject
         synchronization)
-    add_library(bar-skins OBJECT skin.cpp skinpicker.cpp settingsdialog.cpp)
+    add_library(bar-skins OBJECT skin.cpp skinpicker.cpp settingsdialog.cpp updater.cpp)
     set_target_properties(bar-skins PROPERTIES AUTOMOC ON)
+    target_compile_definitions(bar-skins PUBLIC VOICETYPE_VERSION="${PROJECT_VERSION}")
     target_link_libraries(bar-skins PUBLIC Qt6::Widgets Qt6::Network voicetype-win-backend dwmapi)
     qt_add_resources(bar-skins "skins" PREFIX "/"
                      FILES themes/classic.json themes/jade.json themes/mist.json)
@@ -97,8 +98,9 @@ option(VOICETYPE_BAR "Build the KDE Wayland microphone bar" OFF)
 if(VOICETYPE_BAR)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets DBus Network)
     find_package(LayerShellQt REQUIRED)
-    add_library(bar-skins OBJECT skin.cpp skinpicker.cpp settingsdialog.cpp)
+    add_library(bar-skins OBJECT skin.cpp skinpicker.cpp settingsdialog.cpp updater.cpp)
     set_target_properties(bar-skins PROPERTIES AUTOMOC ON)
+    target_compile_definitions(bar-skins PUBLIC VOICETYPE_VERSION="${PROJECT_VERSION}")
     target_link_libraries(bar-skins PUBLIC Qt6::Widgets Qt6::DBus Qt6::Network)
     qt_add_resources(bar-skins "skins" PREFIX "/"
                      FILES themes/classic.json themes/jade.json themes/mist.json)

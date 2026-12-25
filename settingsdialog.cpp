@@ -247,7 +247,7 @@ SettingsDialog::SettingsDialog(QSettings &barSettings,
                                const RecentComparison &recent, QWidget *parent)
     : QDialog(parent), settings(barSettings), configDir(voiceConfigDir),
       source(voiceConfigDir), fcitxPath(fcitxConfigPath), online(pluginOnline),
-      recentCompare(recent) {
+      recentCompare(recent), updater(barSettings, this) {
   if (!configDir.endsWith('/'))
     configDir += '/';
   setWindowTitle("VoiceType · 语音输入设置");
@@ -779,6 +779,69 @@ QWidget *SettingsDialog::buildGeneralPage() {
   transfer->layout()->addWidget(note);
 #endif
   layout->addWidget(transfer);
+
+  auto *updateCard = makeCard(
+      "版本与更新",
+      QStringLiteral("当前版本 v%1 · 从 GitHub Release 检查新版本")
+          .arg(vt::UpdateManager::currentVersion()));
+  auto *autoCheck = new QCheckBox("启动时自动静默检查 GitHub 新版本");
+  autoCheck->setObjectName("autoCheckUpdates");
+  autoCheck->setChecked(settings.value("updates/autoCheck", true).toBool());
+  connect(autoCheck, &QCheckBox::toggled, this, [this](bool on) {
+    settings.setValue("updates/autoCheck", on);
+  });
+  updateCard->layout()->addWidget(autoCheck);
+
+  auto *updateStatus = new QLabel("点击检查是否有可用更新");
+  updateStatus->setProperty("mutedText", true);
+  updateStatus->setWordWrap(true);
+  updateCard->layout()->addWidget(updateStatus);
+
+  auto *updateBtns = new QHBoxLayout;
+  auto *checkUpdateBtn = new QPushButton("检查更新");
+  checkUpdateBtn->setObjectName("checkUpdateBtn");
+  checkUpdateBtn->setProperty("accentOutline", true);
+  checkUpdateBtn->setCursor(Qt::PointingHandCursor);
+  auto *openReleasesBtn = new QPushButton("打开发布页");
+  openReleasesBtn->setObjectName("secondaryBtn");
+  openReleasesBtn->setCursor(Qt::PointingHandCursor);
+  updateBtns->addWidget(checkUpdateBtn);
+  updateBtns->addWidget(openReleasesBtn);
+  updateBtns->addStretch(1);
+  qobject_cast<QVBoxLayout *>(updateCard->layout())->addLayout(updateBtns);
+
+  connect(checkUpdateBtn, &QPushButton::clicked, this,
+          [this, checkUpdateBtn, updateStatus] {
+            checkUpdateBtn->setEnabled(false);
+            updateStatus->setText("正在检查 GitHub 最新版本…");
+            updater.checkForUpdates(false);
+          });
+  connect(openReleasesBtn, &QPushButton::clicked, this, [] {
+    QDesktopServices::openUrl(QUrl(vt::UpdateManager::releasesPageUrl()));
+  });
+  connect(&updater, &vt::UpdateManager::updateAvailable, this,
+          [this, checkUpdateBtn, updateStatus](const vt::ReleaseInfo &info,
+                                               bool) {
+            checkUpdateBtn->setEnabled(true);
+            updateStatus->setText(
+                QStringLiteral("发现新版本 v%1").arg(info.version));
+            updater.showUpdateDialog(info, this);
+          });
+  connect(&updater, &vt::UpdateManager::upToDate, this,
+          [checkUpdateBtn, updateStatus](const QString &ver, bool) {
+            checkUpdateBtn->setEnabled(true);
+            updateStatus->setText(
+                QStringLiteral("当前已是最新版本 v%1").arg(ver));
+          });
+  connect(&updater, &vt::UpdateManager::checkFailed, this,
+          [checkUpdateBtn, updateStatus](const QString &err, bool) {
+            checkUpdateBtn->setEnabled(true);
+            updateStatus->setText(err);
+          });
+  connect(&updater, &vt::UpdateManager::restartRequiredForUpdate, qApp,
+          &QApplication::quit);
+
+  layout->addWidget(updateCard);
   layout->addStretch(1);
   return page;
 }

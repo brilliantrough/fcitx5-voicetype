@@ -93,7 +93,8 @@ void FloatingWindow::place(POINT origin, HMONITOR display) {
 }
 
 WinBar::WinBar(const QString &dir)
-    : WinPlatform(nullptr), dir_(dir), picker_(prefs_, dir + "/themes") {
+    : WinPlatform(nullptr), dir_(dir), picker_(prefs_, dir + "/themes"),
+      updater_(prefs_, this) {
   WinPlatform::window = handle();
   setCursor(Qt::PointingHandCursor);
   connect(&picker_, &SkinPicker::changed, this, &WinBar::refresh);
@@ -118,8 +119,44 @@ WinBar::WinBar(const QString &dir)
       setVisible(!isVisible());
     }
   });
+  connect(&updater_, &UpdateManager::updateAvailable, this,
+          [this](const ReleaseInfo &info, bool) {
+            if (controller_.mode() == HookMode::Idle) {
+              updater_.showUpdateDialog(info, nullptr);
+            } else if (tray_.isVisible()) {
+              tray_.showMessage(
+                  "VoiceType",
+                  QStringLiteral("发现新版本 v%1，空闲时点击托盘「检查更新」升级")
+                      .arg(info.version),
+                  QSystemTrayIcon::Information);
+            }
+          });
+  connect(&updater_, &UpdateManager::upToDate, this,
+          [this](const QString &ver, bool silent) {
+            if (silent)
+              return;
+            const QString msg =
+                QStringLiteral("已是最新版本 v%1").arg(ver);
+            view_.notice = msg;
+            notice_.start(2600);
+            refresh();
+            if (!isVisible() && tray_.isVisible())
+              tray_.showMessage("VoiceType", msg, QSystemTrayIcon::Information);
+          });
+  connect(&updater_, &UpdateManager::checkFailed, this,
+          [this](const QString &err, bool silent) {
+            if (!silent)
+              showFailure(err);
+          });
+  connect(&updater_, &UpdateManager::restartRequiredForUpdate, qApp,
+          &QApplication::quit);
   reload();
   tray_.show();
+#ifndef VOICETYPE_FIXTURE
+  if (prefs_.value("updates/autoCheck", true).toBool()) {
+    QTimer::singleShot(5000, this, [this] { updater_.checkForUpdates(true); });
+  }
+#endif
 }
 
 WinBar::~WinBar() {
@@ -343,6 +380,8 @@ void WinBar::populateTray() {
     profiles->addAction("配置实例…", this,
                         [this] { openSettings(SettingsDialog::PolishPage); });
   trayMenu_.addSeparator();
+  trayMenu_.addAction("检查更新…", this,
+                      [this] { updater_.checkForUpdates(false); });
   trayMenu_.addAction("打开设置", this, [this] { wake(true); });
   trayMenu_.addAction("退出", qApp, &QApplication::quit);
 }
@@ -411,6 +450,7 @@ void WinBar::toggleMenu() {
     })->setProperty("active", p.active);
   }
   add("最近听写对比", [this] { openSettings(SettingsDialog::ComparePage); });
+  add("检查更新…", [this] { updater_.checkForUpdates(false); });
   add("详细设置…", [this] { wake(true); })->setObjectName("openSettingsBtn");
   menu_.setFixedWidth(284);
   menu_.adjustSize();

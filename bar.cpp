@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QNetworkProxyFactory>
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
@@ -65,6 +66,7 @@ class Bar : public QWidget {
 
   SkinPicker picker{settings, config + "themes"};
   QPointer<SettingsDialog> activeSettings;
+  vt::UpdateManager updater{settings, this};
 
   void syncBarLabels() {
     view.polish = SettingsDialog::readPolishEnabled(config).value_or(false);
@@ -318,6 +320,16 @@ class Bar : public QWidget {
             [this] { openSettings(SettingsDialog::ComparePage); });
     quickMenuBody->addWidget(cmpBtn);
 
+    auto *updateBtn = new QPushButton("检查更新…");
+    updateBtn->setProperty("menuRow", true);
+    updateBtn->setFocusPolicy(Qt::NoFocus);
+    updateBtn->setCursor(Qt::PointingHandCursor);
+    connect(updateBtn, &QPushButton::clicked, this, [this] {
+      quickMenu.hide();
+      updater.checkForUpdates(false);
+    });
+    quickMenuBody->addWidget(updateBtn);
+
     // Primary button: unified modern SettingsDialog
     auto *settingsBtn = new QPushButton("详细设置…");
     settingsBtn->setObjectName("openSettingsBtn");
@@ -490,9 +502,36 @@ public:
     bus.connect(service, path, service, "Delivered", this,
                 SLOT(delivered(QString, QString, QString, uint)));
     bus.connect(service, path, service, "Level", this, SLOT(level(int)));
+    connect(&updater, &vt::UpdateManager::updateAvailable, this,
+            [this](const vt::ReleaseInfo &info, bool silent) {
+              const bool busy = view.mode == "recording" ||
+                                view.mode == "finishing" ||
+                                view.mode == "polishing";
+              if (busy) {
+                if (!silent)
+                  message(QStringLiteral("有新版本 v%1").arg(info.version));
+                return;
+              }
+              if (silent && activeSettings)
+                return;
+              updater.showUpdateDialog(info, activeSettings.data());
+            });
+    connect(&updater, &vt::UpdateManager::upToDate, this,
+            [this](const QString &ver, bool silent) {
+              if (!silent)
+                message(QStringLiteral("已是最新版 v%1").arg(ver));
+            });
+    connect(&updater, &vt::UpdateManager::checkFailed, this,
+            [this](const QString &, bool silent) {
+              if (!silent)
+                message(QStringLiteral("检查更新失败"));
+            });
     bus.registerObject("/Bar", this, QDBusConnection::ExportScriptableSlots);
     state("offline");
     request("State");
+    if (settings.value("updates/autoCheck", true).toBool()) {
+      QTimer::singleShot(5000, this, [this] { updater.checkForUpdates(true); });
+    }
   }
 
 public slots:
@@ -622,6 +661,7 @@ int main(int argc, char **argv) {
   app.setOrganizationName("VoiceType");
   app.setApplicationName("voicetype-bar");
   vt::applyAppFont(app);
+  QNetworkProxyFactory::setUseSystemConfiguration(true);
   const bool wantSettings = app.arguments().contains("--settings");
   if (wantSettings) {
     auto call = QDBusMessage::createMethodCall(

@@ -53,4 +53,10 @@ Name: "{group}\Uninstall VoiceType"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\VoiceType"; Filename: "{app}\voicetype-win.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\voicetype-win.exe"; Description: "Launch VoiceType"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\voicetype-win.exe"; Description: "Launch VoiceType"; Flags: nowait postinstall; Check: ShouldLaunch
+
+[Code]
+function ShouldLaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:nolaunch|0}') <> '1';
+end;
