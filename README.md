@@ -245,7 +245,7 @@ pwsh -NoProfile -File scripts/check-win.ps1                 # 全量 Windows 离
 python -B -O scripts/check_win_desktop.py build-win-fixture\Release\voicetype-win-fixture.exe  # 需在已解锁 Session 1 桌面运行
 ```
 
-使用 `windeployqt6 --release --no-translations dist\VoiceType\voicetype-win.exe` 即可打包独立便携目录；`check-win.ps1` 自动校验 `voicetype-win.exe` 不含 `VT_OFFLINE_FIXTURE` 标记。
+使用 `pwsh -NoProfile -File scripts/install-win.ps1` 即可将 Release 构建安装至 `%LOCALAPPDATA%\Programs\VoiceType\`、创建开始菜单与桌面快捷方式并在 Session 1 交互桌面直接启动（自动保留 `%LOCALAPPDATA%\VoiceType\config.json`，并拒绝安装含 `VT_OFFLINE_FIXTURE` 的构建）。
 
 ## License
 

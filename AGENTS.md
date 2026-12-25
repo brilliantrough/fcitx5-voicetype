@@ -1,11 +1,11 @@
 <!-- user-discipline:start -->
 ## 用户纪律：强制约束，不是背景记忆
 
-### D-001 改完直接安装，交给用户实测
-- 适用：每次按用户需求修改本项目的运行代码，除非用户明确要求不部署。
-- 必须：验证通过后直接安装到本机，保留现有配置，确认当前桌面已加载新版，用户可立即实测。本条即为安装和必要时重启 Fcitx5 或悬浮条的长期授权。
-- 禁止：重复询问是否安装、只交付构建产物、打断正在进行的听写，或据此擅自发起真实听写和付费请求。
-- 失守处理：漏装或未生效时立即补救并复验；权限不足或无法安全重载时，明确报告阻塞和当前运行版本，不得宣称已生效。
+### D-001 改完直接安装并启动，交给用户端到端实测
+- 适用：每次按用户需求修改本项目的 Linux 或 Windows 运行代码，除非用户明确要求不部署。
+- 必须：验证通过后直接安装到对应测试机并保留现有配置——Linux 经 `scripts/install -y` 安装并确认桌面 Fcitx5 与悬浮条已加载新版；Windows 经 `scripts/install-win.ps1` 安装到 `%LOCALAPPDATA%\Programs\VoiceType\` 并在 Session 1 交互桌面直接启动 `voicetype-win.exe`，确认新版进程已在桌面生效，用户可立即端到端实测。本条即为安装、更新快捷方式及必要时重启对应进程的长期授权。
+- 禁止：重复询问是否安装、只交付构建产物或 `dist/` 路径、在 Session 0 假启动 GUI、打断正在进行的听写，或据此擅自发起真实听写和付费请求。
+- 失守处理：漏装、未启动或未生效时立即补救并复验；权限不足、桌面锁屏或无法安全重载时，明确报告阻塞和当前运行版本，不得宣称已生效。
 <!-- user-discipline:end -->
 
 # VoiceType 桌面分支
@@ -31,7 +31,7 @@
 
 ## 改动与验证
 
-统一入口是 Linux [`scripts/check`](README.md#development) 与 Windows [`scripts/check-win.ps1`](README.md#windows-companion)（Session 1 桌面环回验证见 `scripts/check_win_desktop.py`）。改动者补对应回归，说明通过、失败和未测路径。Linux 运行代码改动按 D-001 部署；真实采集与付费请求仍须另行授权。
+统一入口是 Linux [`scripts/check`](README.md#development) 与 Windows [`scripts/check-win.ps1`](README.md#windows-companion)（Session 1 桌面环回验证见 `scripts/check_win_desktop.py`）。改动者补对应回归，说明通过、失败和未测路径。Linux 与 Windows 运行代码改动均按 D-001 直接安装并启动；真实采集与付费请求仍须另行授权。
 
 - Rust 行为在所属模块的 `#[cfg(test)]` 中测。按键、焦点、提交次数和回退原因在 `scripts/check-input.py` 中测。跨界改动还要用 `scripts/check-input --core` 验证受影响的真实 Rust 会话路径。测试插件缺失时必须停止，不得加载桌面插件替代。
 - 静态工具与覆盖范围见 README。现有工具无法表达的稳定规则放在 `scripts/checks/check_<主题>.py`。分析源码语法时使用对应语言的解析器；检查应附通过和失败样例，接入统一入口并同步 README。

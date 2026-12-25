@@ -14,7 +14,8 @@ ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt
            'scripts/check', 'scripts/check-input', 'scripts/check-input.py',
            'scripts/install', 'scripts/migrate.py', 'scripts/check-install.py', 'voicetype-bar.service',
            'scripts/check_core.py', 'scripts/fixture.cpp', 'scripts/checks/check_assets.py',
-           'scripts/check_win_core.py', 'scripts/check_win_desktop.py', 'scripts/check-win.ps1', 'windows/check_win_session.cpp',
+           'scripts/check_win_core.py', 'scripts/check_win_desktop.py', 'scripts/check-win.ps1',
+           'scripts/install-win.ps1', 'windows/check_win_session.cpp',
            'windows/main.cpp',
            *(f'windows/{name}.{ext}' for name in ('session_controller', 'win_focus', 'win_hotkey',
                                                  'win_injector', 'win_secfile', 'win_bar') for ext in ('h', 'cpp')))
