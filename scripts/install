@@ -64,6 +64,26 @@ def build(bar):
     return {key: path.read_bytes() for key, path in files.items()}
 
 
+def bundled_dir():
+    here = Path(__file__).resolve().parent
+    return here if (here / 'libvoicetype.so').is_file() and not (here / 'CMakeLists.txt').exists() else None
+
+
+def load_bundle(bundle_dir, bar):
+    root = Path(bundle_dir)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f'无效的离线安装包目录：{root}')
+    files = {'plugin': root / 'libvoicetype.so', 'addon': root / 'voicetype.conf'}
+    if bar:
+        files.update(bar=root / 'voicetype-bar', unit=root / UNIT)
+    loaded_files = {}
+    for key, path in files.items():
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'离线安装包缺少有效文件：{path.name}')
+        loaded_files[key] = path.read_bytes()
+    return loaded_files
+
+
 def read(path):
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError(f'拒绝操作非普通文件：{path}')
@@ -105,10 +125,25 @@ def sudo(*args, **kwargs):
     return sp.run(['sudo', *args], check=True, **kwargs)
 
 
-def replace(key, data):
+def elevate_plugin(path, data):
+    if data is None:
+        sp.run(['pkexec', 'rm', '--', str(path)], check=True)
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / 'libvoicetype.so'
+        src.write_bytes(data)
+        src.chmod(0o644)
+        cmd = 'tmp=$(mktemp "$2.XXXXXXXX") && trap \'rm -f "$tmp"\' EXIT && cp -- "$1" "$tmp" && chmod 0644 "$tmp" && mv -fT -- "$tmp" "$2"'
+        sp.run(['pkexec', 'sh', '-c', cmd, '_', str(src), str(path)], check=True)
+
+
+def replace(key, data, gui_elevate=False):
     path = FILES[key]
     if key == 'plugin':
         # Never run the checkout as root or truncate a mapped library in place.
+        if gui_elevate:
+            elevate_plugin(path, data)
+            return
         if data is None:
             sudo('rm', '--', path)
             return
@@ -217,7 +252,8 @@ def deploy(args):
         print('恢复中断前的安装，不覆盖上一份回滚点。')
     installed, old, was_enabled, was_active = previous(pending if recovering else last)
     if args.action == 'install':
-        target = build(not args.no_bar)
+        from_dir = getattr(args, 'from_dir', None) or bundled_dir()
+        target = load_bundle(from_dir, not args.no_bar) if from_dir else build(not args.no_bar)
     elif not installed:
         raise ValueError('没有本工具的安装记录，拒绝删除或覆盖现有文件')
     elif args.action == 'rollback':
@@ -263,29 +299,38 @@ def deploy(args):
         return
     update = changes or adopt or (enabled, active) != (enable, start)
     if update or reload or restart_bar or recovering:
+        gui_elevate = getattr(args, 'gui_elevate', False)
         if not args.yes and input('按上述计划执行？[y/N] ').lower() != 'y':
             raise ValueError('已取消')
-        if 'plugin' in changes:
+        if 'plugin' in changes and not gui_elevate:
             sudo('-v')
         idle()
         if any(read(FILES[k]) != before[k] for k in before):
             raise ValueError('预览后文件已变化，请重新执行')
         if update and not recovering:
             save(before, after, enabled, active)
-        if active and not start:
-            service('stop', UNIT)
-        if enabled and not enable:
-            service('disable', UNIT)
-        for k in changes:
-            replace(k, after[k])
-        if 'unit' in changes:
-            service('daemon-reload')
-        if reload:
-            restart()
-        if enable and not enabled:
-            service('enable', UNIT)
-        if restart_bar:
-            service('restart', UNIT)
+        try:
+            if active and not start:
+                service('stop', UNIT)
+            if enabled and not enable:
+                service('disable', UNIT)
+            for k in changes:
+                replace(k, after[k], gui_elevate=gui_elevate)
+            if 'unit' in changes:
+                service('daemon-reload')
+            if reload:
+                restart()
+            if enable and not enabled:
+                service('enable', UNIT)
+            if restart_bar:
+                service('restart', UNIT)
+        except sp.CalledProcessError as err:
+            if (gui_elevate and not recovering and pending.exists()
+                    and err.returncode in (126, 127)
+                    and all(read(FILES[k]) == before[k] for k in before)
+                    and ('unit' not in after or bar_state() == (enabled, active))):
+                pending.unlink()
+            raise
     if any(read(FILES[k]) != after[k] for k in after):
         raise ValueError('安装文件校验失败')
     for attempt in range(40):
@@ -310,12 +355,14 @@ def main():
     parser.add_argument('action', choices=['install', 'rollback', 'uninstall'], nargs='?', default='install')
     parser.add_argument('--dry-run', action='store_true', help='构建并预览，不部署')
     parser.add_argument('-y', '--yes', action='store_true', help='显示计划后直接执行')
+    parser.add_argument('--from-dir', help='从预编译离线包目录安装（免本地编译）')
+    parser.add_argument('--gui-elevate', action='store_true', help='仅在插件变化时通过 pkexec 图形提权')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--no-bar', action='store_true', help='只安装插件，保留已有悬浮条')
     group.add_argument('--autostart', action='store_true', help='启用悬浮条自启动')
     args = parser.parse_args()
-    if args.action != 'install' and (args.no_bar or args.autostart):
-        parser.error('悬浮条选项只用于安装')
+    if args.action != 'install' and (args.no_bar or args.autostart or args.from_dir):
+        parser.error('悬浮条与离线包选项只用于安装')
     if (os.geteuid() == 0 or os.getenv('XDG_SESSION_TYPE') != 'wayland'
             or 'KDE' not in os.getenv('XDG_CURRENT_DESKTOP', '')):
         parser.error('请在 KDE Wayland 桌面以普通用户执行，不要 sudo 整个脚本')

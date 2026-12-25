@@ -112,6 +112,60 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(state, [True, True])
         self.assertEqual(mod.FILES['plugin'].read_bytes(), old)
 
+        # Auto-detection must not trigger inside the source repo, only beside prebuilt files
+        self.assertIsNone(mod.bundled_dir())
+
+        # Offline prebuilt bundle mode (--from-dir & auto-detect) + --gui-elevate
+        bundle_dir = self.root / 'bundle'
+        bundle_dir.mkdir()
+        (bundle_dir / 'libvoicetype.so').write_bytes(old)
+        (bundle_dir / 'voicetype.conf').write_bytes(files['addon'])
+        (bundle_dir / 'voicetype-bar').write_bytes(b'bar-v2')
+        (bundle_dir / 'voicetype-bar.service').write_bytes(files['unit'])
+        orig_file = mod.__file__
+        try:
+            mod.__file__ = str(bundle_dir / 'install')
+            self.assertEqual(mod.bundled_dir(), bundle_dir)
+        finally:
+            mod.__file__ = orig_file
+        mod.elevate_plugin = Mock()
+        mod.sudo = Mock()
+        with contextlib.redirect_stdout(io.StringIO()):
+            mod.deploy(Namespace(action='install', yes=True, dry_run=False, autostart=False,
+                                 no_bar=False, from_dir=str(bundle_dir), gui_elevate=True))
+        self.assertEqual(mod.FILES['bar'].read_bytes(), b'bar-v2')
+        mod.elevate_plugin.assert_not_called()
+        mod.sudo.assert_not_called()
+
+        (bundle_dir / 'libvoicetype.so').write_bytes(b'plugin-v2')
+        (bundle_dir / 'voicetype-bar').write_bytes(b'bar-v3')
+        mod.elevate_plugin = Mock(side_effect=subprocess.CalledProcessError(126, ['pkexec']))
+        with self.assertRaises(subprocess.CalledProcessError), contextlib.redirect_stdout(io.StringIO()):
+            mod.deploy(Namespace(action='install', yes=True, dry_run=False, autostart=False,
+                                 no_bar=False, from_dir=str(bundle_dir), gui_elevate=True))
+        self.assertFalse((self.root / 'pending.zip').exists())
+        self.assertEqual(mod.FILES['plugin'].read_bytes(), old)
+        self.assertEqual(mod.FILES['bar'].read_bytes(), b'bar-v2')
+
+        mod.elevate_plugin = Mock(side_effect=lambda p, d: p.write_bytes(d))
+        with contextlib.redirect_stdout(io.StringIO()):
+            mod.deploy(Namespace(action='install', yes=True, dry_run=False, autostart=False,
+                                 no_bar=False, from_dir=str(bundle_dir), gui_elevate=True))
+        self.assertEqual(mod.FILES['plugin'].read_bytes(), b'plugin-v2')
+        self.assertEqual(mod.FILES['bar'].read_bytes(), b'bar-v3')
+        mod.elevate_plugin.assert_called_once()
+        mod.sudo.assert_not_called()
+
+        # Symlink inside offline bundle must be rejected
+        sym_bundle = self.root / 'sym-bundle'
+        sym_bundle.mkdir()
+        (sym_bundle / 'libvoicetype.so').symlink_to(bundle_dir / 'libvoicetype.so')
+        (sym_bundle / 'voicetype.conf').write_bytes(files['addon'])
+        (sym_bundle / 'voicetype-bar').write_bytes(b'bar-v2')
+        (sym_bundle / 'voicetype-bar.service').write_bytes(files['unit'])
+        with self.assertRaisesRegex(ValueError, '缺少有效文件'):
+            mod.load_bundle(sym_bundle, True)
+
     def test_migrate(self):
         src, dst, bundle = (self.root / name for name in ('src', 'dst', 'personal.voicetype'))
         ini = Path('fcitx5/conf/voicetype.conf')

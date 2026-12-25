@@ -99,7 +99,10 @@ sudo apt install build-essential pkg-config cmake ninja-build extra-cmake-module
   libasound2-dev fcitx5 libfcitx5core-dev qt6-base-dev liblayershellqtinterface-dev \
   python3 systemd sudo
 ./scripts/install                # 构建，显示变更，确认后安装；升级时在新版源码中重跑
+./scripts/package-linux.sh       # 打包 Ubuntu/Kubuntu 26.04 预编译包 dist/voicetype-v<ver>-linux-x86_64-ubuntu2604.tar.gz 与 SHA256SUMS.txt
 ```
+
+也支持从 GitHub Release 下载预编译包离线安装（解压后直接运行 `./install`），或在悬浮条快捷菜单/设置页点击「检查更新」自动校验 `SHA256SUMS.txt` 后原地升级（纯悬浮条更新免提权；插件变动时经 `pkexec` 图形提权并按 KWin 逻辑重载 Fcitx5，保留原有配置和回滚点）。
 
 默认安装插件和悬浮条，首次安装悬浮条时启动它。加 `--autostart` 同时启用登录自启动；不加则保留原设置。加 `--no-bar` 只装插件，已有悬浮条保持原样，不需要 Qt 和 LayerShellQt 开发包。加 `--dry-run` 只构建和预览；`-y` 显示计划后不再询问。**不要用 sudo 运行整个脚本。**
 

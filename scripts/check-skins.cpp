@@ -468,6 +468,9 @@ int main(int argc, char **argv) {
       {"name": "voicetype-v0.3.0-win64-portable.zip",
        "browser_download_url": "https://github.com/brilliantrough/fcitx5-voicetype/releases/download/v0.3.0/voicetype-v0.3.0-win64-portable.zip",
        "size": 17000000},
+      {"name": "voicetype-v0.3.0-linux-x86_64-ubuntu2604.tar.gz",
+       "browser_download_url": "https://github.com/brilliantrough/fcitx5-voicetype/releases/download/v0.3.0/voicetype-v0.3.0-linux-x86_64-ubuntu2604.tar.gz",
+       "size": 5200000},
       {"name": "SHA256SUMS.txt",
        "browser_download_url": "https://github.com/brilliantrough/fcitx5-voicetype/releases/download/v0.3.0/SHA256SUMS.txt",
        "size": 200},
@@ -483,10 +486,14 @@ int main(int argc, char **argv) {
   if (rel.version != "0.3.0" ||
       rel.installerAsset.name != "voicetype-v0.3.0-win64-setup.exe" ||
       rel.portableAsset.name != "voicetype-v0.3.0-win64-portable.zip" ||
+      rel.linuxBundleAsset.name !=
+          "voicetype-v0.3.0-linux-x86_64-ubuntu2604.tar.gz" ||
       rel.checksumAsset.name != "SHA256SUMS.txt" ||
+      !rel.hasDirectDownload() ||
       rel.preferredAssetForPlatform(true).name !=
           "voicetype-v0.3.0-win64-setup.exe" ||
-      !rel.preferredAssetForPlatform(false).name.isEmpty())
+      rel.preferredAssetForPlatform(false).name !=
+          "voicetype-v0.3.0-linux-x86_64-ubuntu2604.tar.gz")
     qFatal("Unexpected GitHub Release parsing result");
   auto noSum = rel;
   noSum.checksumAsset = {};

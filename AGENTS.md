@@ -6,6 +6,16 @@
 - 必须：验证通过后直接安装到对应测试机并保留现有配置——Linux 经 `scripts/install -y` 安装并确认桌面 Fcitx5 与悬浮条已加载新版；Windows 经 `scripts/install-win.ps1` 安装到 `%LOCALAPPDATA%\Programs\VoiceType\` 并在 Session 1 交互桌面直接启动 `voicetype-win.exe`，确认新版进程已在桌面生效，用户可立即端到端实测。本条即为安装、更新快捷方式及必要时重启对应进程的长期授权。
 - 禁止：重复询问是否安装、只交付构建产物或 `dist/` 路径、在 Session 0 假启动 GUI、打断正在进行的听写，或据此擅自发起真实听写和付费请求。
 - 失守处理：漏装、未启动或未生效时立即补救并复验；权限不足、桌面锁屏或无法安全重载时，明确报告阻塞和当前运行版本，不得宣称已生效。
+
+### D-002 功能迭代、应用内更新兼容与发版闭环
+- 适用：本项目每次功能更新、版本递增或准备发布 GitHub Release。
+- 必须：
+  1. 开发改动通过 Linux `scripts/check`、Windows `scripts/check-win.ps1`、Unslop 与独立只读复核后，按 D-001 先在双端安装并启动，等待用户完成端到端用户体验测试并确认放行；
+  2. 准备发版时同步递增版本号（`Cargo.toml`、`CMakeLists.txt`、`windows/voicetype.manifest` 与 `windows/packaging/installer.iss` 默认值保持一致），确认待推送历史无本机路径、私密配置或凭据泄漏；
+  3. 推送 `desktop` 并确认 GitHub Actions CI 全绿后，再基于对应提交打 `vX.Y.Z` Tag 发布 Release，附带全部目标平台安装包（Windows `setup.exe` / `portable.zip`、Linux Ubuntu 26.04 `.tar.gz`）及涵盖全部附件的统一 `SHA256SUMS.txt`；命名与格式必须持续兼容 `UpdateManager::parseGitHubRelease()`、既有 Inno Setup `AppId`、每用户安装路径 `%LOCALAPPDATA%\Programs\VoiceType`、静默原地升级参数及 `config.json` v1 配置保留；
+  4. 发布后核查 `gh release view` 与附件校验和，确认应用内更新可正确识别新版。
+- 禁止：在用户未确认端到端体验通过前擅自打 Tag 或公开 Release；上传缺少 `SHA256SUMS.txt` 或含 `VT_OFFLINE_FIXTURE` 的发布产物；破坏老版本应用内原地升级与个人配置兼容性。
+- 失守处理：发现版本号不一致、缺少校验和、CI 未绿或历史含私密/本机信息时立即停止发版，先修正并重验后再发布；已误发异常产物时立即告知用户并撤回或修复补发。
 <!-- user-discipline:end -->
 
 # VoiceType 桌面分支

@@ -3,7 +3,12 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCryptographicHash>
 #include <QDesktopServices>
+#include <QDir>
+#ifdef Q_OS_LINUX
+#include <QDirIterator>
+#endif
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -14,20 +19,16 @@
 #include <QNetworkRequest>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
-#include <QVBoxLayout>
-#include <algorithm>
-#ifdef Q_OS_WIN
-#include <QCryptographicHash>
-#include <QDir>
-#include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
-#include <QUuid>
+#include <QTemporaryDir>
+#include <QVBoxLayout>
+#include <algorithm>
 #include <memory>
-#endif
 
 #ifndef VOICETYPE_VERSION
 #define VOICETYPE_VERSION "0.2.0"
@@ -48,7 +49,6 @@ void abortReply(QPointer<QNetworkReply> &slot) {
   }
 }
 
-#ifdef Q_OS_WIN
 QString formatSizeMb(qint64 bytes) {
   if (bytes <= 0)
     return {};
@@ -56,7 +56,6 @@ QString formatSizeMb(qint64 bytes) {
                          1) +
          QStringLiteral(" MB");
 }
-#endif
 
 QNetworkRequest makeGitHubRequest(const QUrl &url, int timeoutMs) {
   QNetworkRequest req(url);
@@ -72,11 +71,12 @@ QNetworkRequest makeGitHubRequest(const QUrl &url, int timeoutMs) {
 } // namespace
 
 ReleaseAsset ReleaseInfo::preferredAssetForPlatform(bool isWindows) const {
-  if (!isWindows)
-    return {};
-  if (!installerAsset.downloadUrl.isEmpty())
-    return installerAsset;
-  return portableAsset;
+  if (isWindows) {
+    if (!installerAsset.downloadUrl.isEmpty())
+      return installerAsset;
+    return portableAsset;
+  }
+  return linuxBundleAsset;
 }
 
 ReleaseAsset ReleaseInfo::preferredAsset() const {
@@ -195,6 +195,9 @@ ReleaseInfo UpdateManager::parseGitHubRelease(const QByteArray &jsonBytes) {
                (low.contains(QStringLiteral("win")) ||
                 low.contains(QStringLiteral("portable")))) {
       info.portableAsset = {safeName, downloadUrl.toString(), sz};
+    } else if (low.endsWith(QStringLiteral(".tar.gz")) &&
+               low.contains(QStringLiteral("linux"))) {
+      info.linuxBundleAsset = {safeName, downloadUrl.toString(), sz};
     }
   }
   return info;
@@ -365,28 +368,32 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
   statusLabel_ = new QLabel;
   statusLabel_->setObjectName("mutedHint");
   statusLabel_->setWordWrap(true);
-#ifdef Q_OS_WIN
   const ReleaseAsset chosen = info_.preferredAsset();
   if (info_.hasDirectDownload()) {
     const QString sz = formatSizeMb(chosen.sizeBytes);
+#ifdef Q_OS_WIN
+    const QString detail = QStringLiteral("校验 SHA-256 后原地升级，保留配置");
+#else
+    const QString detail =
+        QStringLiteral("校验 SHA-256 后原地升级；纯悬浮条免提权，插件变动走 pkexec");
+#endif
     statusLabel_->setText(
         sz.isEmpty()
-            ? QStringLiteral("更新包：%1（将校验 SHA-256 后原地升级，保留配置）")
-                  .arg(chosen.name)
-            : QStringLiteral(
-                  "更新包：%1（%2，校验 SHA-256 后原地升级，保留配置）")
-                  .arg(chosen.name, sz));
+            ? QStringLiteral("更新包：%1（%2）").arg(chosen.name, detail)
+            : QStringLiteral("更新包：%1（%2，%3）")
+                  .arg(chosen.name, sz, detail));
   } else if (!chosen.name.isEmpty()) {
     statusLabel_->setText(QStringLiteral(
         "此 Release 缺少 SHA256SUMS.txt 校验文件，为确保安全请点击「打开发布页」手动核对下载。"));
   } else {
+#ifdef Q_OS_WIN
     statusLabel_->setText(QStringLiteral(
         "此 Release 未附带 Windows 安装包，请点击「打开发布页」查看。"));
-  }
 #else
-  statusLabel_->setText(QStringLiteral(
-      "Linux 版请在仓库目录执行 git pull && ./scripts/install 升级，或点击「打开发布页」查看。"));
+    statusLabel_->setText(QStringLiteral(
+        "此 Release 未附带 Linux 预编译包，可在仓库执行 git pull && ./scripts/install 或点击「打开发布页」。"));
 #endif
+  }
   root->addWidget(statusLabel_);
 
   progressBar_ = new QProgressBar;
@@ -422,23 +429,19 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
   laterBtn_ = new QPushButton(QStringLiteral("稍后提醒"));
   laterBtn_->setCursor(Qt::PointingHandCursor);
   connect(laterBtn_, &QPushButton::clicked, this, [this] {
-#ifdef Q_OS_WIN
     if (activeReply_)
       cancelDownload();
     else
-#endif
       close();
   });
   btnRow->addWidget(laterBtn_);
 
-#ifdef Q_OS_WIN
   updateBtn_ = new QPushButton(QStringLiteral("立即更新"));
   updateBtn_->setObjectName("primaryUpdateBtn");
   updateBtn_->setCursor(Qt::PointingHandCursor);
   updateBtn_->setEnabled(info_.hasDirectDownload());
   connect(updateBtn_, &QPushButton::clicked, this, &UpdateDialog::startDownload);
   btnRow->addWidget(updateBtn_);
-#endif
 
   root->addLayout(btnRow);
 }
@@ -456,11 +459,9 @@ void UpdateDialog::reject() {
   close();
 }
 
-#ifdef Q_OS_WIN
 void UpdateDialog::resetUiAfterFailure(const QString &message) {
   progressBar_->hide();
-  if (updateBtn_)
-    updateBtn_->setEnabled(info_.hasDirectDownload());
+  updateBtn_->setEnabled(info_.hasDirectDownload());
   skipBtn_->setEnabled(true);
   laterBtn_->setText(QStringLiteral("稍后提醒"));
   statusLabel_->setText(message);
@@ -474,8 +475,7 @@ void UpdateDialog::startDownload() {
         "当前 Release 不支持自动下载校验，请点击「打开发布页」。"));
     return;
   }
-  if (updateBtn_)
-    updateBtn_->setEnabled(false);
+  updateBtn_->setEnabled(false);
   skipBtn_->setEnabled(false);
   laterBtn_->setText(QStringLiteral("取消下载"));
   progressBar_->setRange(0, 0);
@@ -532,14 +532,22 @@ void UpdateDialog::downloadAsset(const ReleaseAsset &asset,
     return;
   }
 
-  const QString runId = QUuid::createUuid().toString(QUuid::Id128);
-  const QString tempDir =
-      QStandardPaths::writableLocation(QStandardPaths::TempLocation) +
-      QStringLiteral("/voicetype-update/") + runId;
-  if (!QDir().mkpath(tempDir)) {
+  QString baseTmp =
+#ifdef Q_OS_LINUX
+      QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+#else
+      QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+#endif
+  if (baseTmp.isEmpty())
+    baseTmp = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+  QTemporaryDir td(
+      QDir(baseTmp).filePath(QStringLiteral("voicetype-update-XXXXXX")));
+  if (!td.isValid()) {
     resetUiAfterFailure(QStringLiteral("无法创建临时目录，请检查磁盘权限。"));
     return;
   }
+  td.setAutoRemove(false);
+  const QString tempDir = td.path();
   const QString targetPath = QDir(tempDir).filePath(safeName);
   auto out = std::make_shared<QSaveFile>(targetPath);
   if (!out->open(QIODevice::WriteOnly)) {
@@ -606,6 +614,7 @@ void UpdateDialog::downloadAsset(const ReleaseAsset &asset,
 
             auto cleanupTemp = [&] {
               out->cancelWriting();
+              out->commit();
               QDir(tempDir).removeRecursively();
             };
 
@@ -639,10 +648,15 @@ void UpdateDialog::downloadAsset(const ReleaseAsset &asset,
                   QStringLiteral("保存安装包失败，请检查临时目录权限。"));
               return;
             }
+#ifdef Q_OS_WIN
             launchWindowsUpdate(targetPath, safeName);
+#elif defined(Q_OS_LINUX)
+            launchLinuxUpdate(targetPath, safeName);
+#endif
           });
 }
 
+#ifdef Q_OS_WIN
 void UpdateDialog::launchWindowsUpdate(const QString &downloadedFilePath,
                                        const QString &safeName) {
   if (safeName.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
@@ -723,6 +737,104 @@ void UpdateDialog::launchWindowsUpdate(const QString &downloadedFilePath,
     return;
   }
   emit installStartedAndShouldQuit();
+  close();
+}
+#elif defined(Q_OS_LINUX)
+void UpdateDialog::launchLinuxUpdate(const QString &downloadedFilePath,
+                                     const QString &safeName) {
+  const QString workDir = QFileInfo(downloadedFilePath).absolutePath();
+  auto fail = [&](const QString &msg) {
+    QDir(workDir).removeRecursively();
+    resetUiAfterFailure(msg);
+  };
+  if (!safeName.endsWith(QStringLiteral(".tar.gz"), Qt::CaseInsensitive)) {
+    fail(QStringLiteral("不支持的 Linux 更新包格式，请点击「打开发布页」。"));
+    return;
+  }
+  const QString stageDir = QDir(workDir).filePath(QStringLiteral("stage"));
+  if (!QDir().mkpath(stageDir)) {
+    fail(QStringLiteral("无法创建解压目录，请检查权限。"));
+    return;
+  }
+  const QStringList tarArgs = {QStringLiteral("--no-same-owner"),
+                               QStringLiteral("--no-same-permissions"),
+                               QStringLiteral("-xzf"), downloadedFilePath,
+                               QStringLiteral("-C"), stageDir};
+  if (QProcess::execute(QStringLiteral("tar"), tarArgs) != 0) {
+    fail(QStringLiteral("解压 Linux 更新包失败，已中止更新。"));
+    return;
+  }
+  // Reject any symlink inside the extracted archive to block tar-slip/escapes.
+  QDirIterator it(stageDir,
+                  QDir::AllEntries | QDir::Hidden | QDir::System |
+                      QDir::NoDotAndDotDot,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    it.next();
+    if (it.fileInfo().isSymLink()) {
+      fail(QStringLiteral("更新包包含非法符号链接，已中止更新。"));
+      return;
+    }
+  }
+  const QFileInfoList topEntries =
+      QDir(stageDir).entryInfoList(QDir::NoDotAndDotDot | QDir::AllEntries);
+  const QString srcRoot =
+      (topEntries.size() == 1 && topEntries.first().isDir())
+          ? topEntries.first().absoluteFilePath()
+          : stageDir;
+  for (const auto *req : {"libvoicetype.so", "voicetype-bar", "voicetype.conf",
+                          "voicetype-bar.service", "install"}) {
+    const QFileInfo fi(QDir(srcRoot).filePath(QString::fromLatin1(req)));
+    if (fi.isSymLink() || !fi.isFile()) {
+      fail(QStringLiteral("更新包缺少必要文件 %1，已中止更新。")
+               .arg(QString::fromLatin1(req)));
+      return;
+    }
+  }
+
+  const QString scriptPath =
+      QDir(workDir).filePath(QStringLiteral("apply_update.sh"));
+  static const char *kUpdaterSh =
+      "#!/bin/sh\n"
+      "set -eu\n"
+      "SRC=\"$1\"\n"
+      "WORKDIR=\"$2\"\n"
+      "LOG=\"${XDG_STATE_HOME:-$HOME/.local/state}/voicetype/last-update.log\"\n"
+      "mkdir -p \"$(dirname \"$LOG\")\"\n"
+      "trap 'rm -rf \"$WORKDIR\"' EXIT\n"
+      "if python3 -I \"$SRC/install\" --from-dir \"$SRC\" -y --gui-elevate >\"$LOG\" 2>&1; then\n"
+      "  command -v notify-send >/dev/null 2>&1 && notify-send \"VoiceType\" \"已升级到最新版本\" || true\n"
+      "else\n"
+      "  ERR=$(tail -n 3 \"$LOG\" 2>/dev/null || printf '%s' \"请查看 $LOG\")\n"
+      "  command -v notify-send >/dev/null 2>&1 && notify-send -u critical -- \"VoiceType 更新失败\" \"$ERR\" || true\n"
+      "  exit 1\n"
+      "fi\n";
+  QSaveFile sf(scriptPath);
+  if (!sf.open(QIODevice::WriteOnly) || sf.write(kUpdaterSh) <= 0 ||
+      !sf.commit()) {
+    fail(QStringLiteral("无法生成 Linux 更新脚本，请检查权限。"));
+    return;
+  }
+
+  // Launch outside voicetype-bar.service's cgroup so restarting the user
+  // service during installation does not kill the updater mid-flight.
+  const QString systemdRun =
+      QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
+  bool started = false;
+  if (!systemdRun.isEmpty()) {
+    started = QProcess::startDetached(
+        systemdRun,
+        {QStringLiteral("--user"), QStringLiteral("--scope"),
+         QStringLiteral("--collect"), QStringLiteral("/bin/sh"), scriptPath,
+         srcRoot, workDir});
+  } else {
+    started = QProcess::startDetached(QStringLiteral("/bin/sh"),
+                                      {scriptPath, srcRoot, workDir});
+  }
+  if (!started) {
+    fail(QStringLiteral("无法启动后台更新进程，请手动升级。"));
+    return;
+  }
   close();
 }
 #endif

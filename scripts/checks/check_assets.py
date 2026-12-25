@@ -12,7 +12,7 @@ ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt
            'skin.cpp', 'skin.h', 'skinpicker.cpp', 'skinpicker.h', 'scripts/check-skins.cpp',
            'themes/classic.json', 'themes/jade.json', 'themes/mist.json',
            'scripts/check', 'scripts/check-input', 'scripts/check-input.py',
-           'scripts/install', 'scripts/migrate.py', 'scripts/check-install.py', 'voicetype-bar.service',
+           'scripts/install', 'scripts/package-linux.sh', 'scripts/migrate.py', 'scripts/check-install.py', 'voicetype-bar.service',
            'scripts/check_core.py', 'scripts/fixture.cpp', 'scripts/checks/check_assets.py',
            'scripts/check_win_core.py', 'scripts/check_win_desktop.py', 'scripts/check-win.ps1',
            'scripts/install-win.ps1', 'scripts/package-win.ps1', 'windows/check_win_session.cpp',
