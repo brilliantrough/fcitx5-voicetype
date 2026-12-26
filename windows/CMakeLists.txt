@@ -8,7 +8,7 @@ target_link_libraries(voicetype-win-backend PUBLIC voicetype-build voicetype-win
     ws2_32 bcrypt advapi32 userenv ntdll secur32 crypt32 ncrypt iphlpapi ole32
     oleaut32 propsys winmm user32 gdi32 shell32 uiautomationcore uuid runtimeobject
     synchronization)
-target_sources(voicetype-desktop PRIVATE platform/secure_io_win.cpp platform/settings_platform_win.cpp win_hotkey_parse.cpp)
+target_sources(voicetype-desktop PRIVATE platform/update_launcher_win.cpp platform/secure_io_win.cpp platform/settings_platform_win.cpp win_hotkey_parse.cpp)
 target_link_libraries(voicetype-desktop PUBLIC voicetype-win-secfile dwmapi ole32 propsys uuid)
 target_link_libraries(check-skins PRIVATE voicetype-win-backend)
 add_library(voicetype-win-preview STATIC win_preview.cpp)

@@ -3,6 +3,7 @@
 #include <optional>
 
 namespace vt {
+bool hasActiveProfile(const QString &dir);
 std::optional<bool> readPolishEnabled(const QString &dir);
 bool togglePolishEnabled(const QString &dir, bool enabled, QString &error);
 QList<QuickProfileItem> readQuickProfiles(const QString &voiceConfigDir);

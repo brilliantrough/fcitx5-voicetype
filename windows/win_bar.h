@@ -2,7 +2,7 @@
 
 #include "settings/settings_dialog.h"
 #include "updater/updater.h"
-#include "ui/skin_picker.h"
+#include "ui/skin_store.h"
 #include "win_hotkey.h"
 #include "win_injector.h"
 #include "win_preview.h"
@@ -54,7 +54,7 @@ private:
 
   const QString dir_;
   QSettings prefs_;
-  SkinPicker picker_;
+  SkinStore skins_;
   QPointer<SettingsDialog> settings_;
   FloatingWindow menu_;
   WinPreview preview_;

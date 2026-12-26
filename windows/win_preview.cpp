@@ -1,3 +1,4 @@
+#include "ui/ui_style.h"
 #include "win_preview.h"
 #include <QFontMetricsF>
 #include <QPainter>

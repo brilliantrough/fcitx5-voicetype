@@ -1,22 +1,13 @@
 #pragma once
 
 #include <QColor>
-#include <QFont>
+#include <QIcon>
 #include <QRect>
 #include <QString>
 #include <array>
 #include <optional>
 
-class QApplication;
 class QPainter;
-class QWidget;
-
-namespace vt {
-void configureHighDpi();
-QFont uiFont(double pointSize = 10.0, QFont::Weight weight = QFont::Normal);
-void applyAppFont(QApplication &app);
-void applyWindowsTitlebar(QWidget *widget, bool dark);
-} // namespace vt
 
 // The renderer gets status information, never a session or a transcript.
 struct BarView {
@@ -30,7 +21,8 @@ struct BarView {
 
 struct BarLayout {
   QSize size;
-  QRect grip, mic, polish, profile, settings, timer, wave, label, cancel, notice;
+  QRect grip, mic, polish, profile, settings, timer, wave, label, cancel,
+      notice;
 };
 
 struct Skin {
@@ -43,3 +35,7 @@ struct Skin {
   BarLayout layout(const BarView &view) const;
   void paint(QPainter &p, const BarLayout &row, const BarView &view) const;
 };
+
+void pushAudioLevel(BarView &view, int value);
+QString compactProfileName(QString name);
+QIcon renderSkinPreview(const Skin &skin, qreal ratio);

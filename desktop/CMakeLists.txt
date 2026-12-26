@@ -4,7 +4,8 @@ if(NOT WIN32)
     target_sources(voicetype-config PRIVATE config/fcitx_ini.cpp)
 endif()
 
-add_library(voicetype-desktop OBJECT ui/skin.cpp ui/skin_picker.cpp
+add_library(voicetype-desktop OBJECT ui/skin.cpp ui/skin_picker.cpp ui/skin_store.cpp
+            ui/ui_style.cpp ui/quick_menu_panel.cpp
             settings/settings_dialog.cpp settings/settings_theme.cpp settings/general_page.cpp
             settings/asr_page.cpp settings/polish_page.cpp settings/polish_tester.cpp
             settings/wordbook_page.cpp settings/compare_page.cpp settings/appearance_page.cpp

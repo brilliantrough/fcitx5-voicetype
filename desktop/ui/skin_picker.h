@@ -1,25 +1,17 @@
 #pragma once
-
-#include "ui/skin.h"
 #include <QLabel>
 #include <QListWidget>
-#include <QSettings>
-
 class SkinPicker : public QWidget {
   Q_OBJECT
-  QSettings &settings;
-  QString directory;
   QListWidget list;
   QLabel hint;
-  QList<Skin> skins;
-  int selected = 0;
+  QString directory;
+  QString selected;
 
 public:
-  SkinPicker(QSettings &settings, const QString &directory);
-  const Skin &current() const { return skins.at(selected); }
-  void reload();
-
+  explicit SkinPicker(const QString &directory);
+  void reload(const QString &id);
+  void refresh() { reload(selected); }
 signals:
-  void changed();
-  void back();
+  void skinSelected(const QString &id);
 };

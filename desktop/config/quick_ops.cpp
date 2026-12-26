@@ -7,6 +7,12 @@
 #include <algorithm>
 
 namespace vt {
+bool hasActiveProfile(const QString &dir) {
+  const auto profiles = readQuickProfiles(dir);
+  return std::any_of(profiles.cbegin(), profiles.cend(),
+                     [](const auto &p) { return p.active && p.configured; });
+}
+
 static QString ensureSlash(QString dir) {
   if (!dir.endsWith('/'))
     dir += '/';

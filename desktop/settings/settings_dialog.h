@@ -41,8 +41,6 @@ public:
   bool exportConfig(const QString &path, QString &error);
   bool importConfig(const QString &path, QString &error);
 
-  static QString quickMenuStyle(const VoiceConfig &config,
-                                const QSettings &settings);
 signals:
   void settingsApplied();
   void skinChanged();

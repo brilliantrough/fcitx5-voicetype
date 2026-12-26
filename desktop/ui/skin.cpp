@@ -1,21 +1,13 @@
 #include "ui/skin.h"
-#include <QApplication>
+#include "ui_style.h"
 #include <QFile>
 #include <QFileInfo>
-#include <QFontDatabase>
-#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
-#ifdef Q_OS_WIN
-#include <QEvent>
-#include <QWidget>
-#include <dwmapi.h>
-#include <windows.h>
-#endif
 
 static bool validRow(const QString &row, QStringList required,
                      const QStringList &optional = {}) {
@@ -79,118 +71,6 @@ std::optional<Skin> Skin::load(const QString &fileName) {
   }
   return skin;
 }
-
-namespace vt {
-namespace {
-QStringList platformFontCandidates() {
-#ifdef Q_OS_WIN
-  return {QStringLiteral("Microsoft YaHei UI"),
-          QStringLiteral("Microsoft YaHei"), QStringLiteral("Segoe UI")};
-#else
-  return {QStringLiteral("Noto Sans CJK SC"),
-          QStringLiteral("Source Han Sans SC"),
-          QStringLiteral("Source Han Sans CN"), QStringLiteral("思源黑体"),
-          QStringLiteral("Noto Sans SC"),
-          QStringLiteral("WenQuanYi Micro Hei")};
-#endif
-}
-
-constexpr const char *kPerClassFontOverrides[] = {
-    "QAbstractItemView", "QMenu", "QMenuBar", "QMessageBox", "QStatusBar"};
-
-#ifdef Q_OS_WIN
-class PopupPolishFilter final : public QObject {
-public:
-  explicit PopupPolishFilter(QObject *parent = nullptr) : QObject(parent) {}
-
-protected:
-  bool eventFilter(QObject *obj, QEvent *event) override {
-    if (event->type() == QEvent::Show) {
-      if (auto *widget = qobject_cast<QWidget *>(obj);
-          widget &&
-          (widget->windowFlags() & Qt::WindowType_Mask) == Qt::Popup &&
-          !widget->testAttribute(Qt::WA_TranslucentBackground)) {
-        if (const auto hwnd = reinterpret_cast<HWND>(widget->winId())) {
-          const DWORD pref = 2 /* DWMWCP_ROUND */;
-          DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */,
-                                &pref, sizeof(pref));
-        }
-      }
-    }
-    return false;
-  }
-};
-#endif
-
-QString uiFontFamily() {
-  static QString cached;
-  if (!cached.isEmpty())
-    return cached;
-  const QStringList candidates = platformFontCandidates();
-  if (!QGuiApplication::instance())
-    return candidates.first();
-  const QStringList families = QFontDatabase::families();
-  for (const QString &candidate : candidates) {
-    for (const QString &family : families) {
-      if (family.compare(candidate, Qt::CaseInsensitive) == 0) {
-        cached = family;
-        return cached;
-      }
-    }
-  }
-  cached = candidates.first();
-  return cached;
-}
-} // namespace
-
-void configureHighDpi() {
-  QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
-      Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
-}
-
-QFont uiFont(double pointSize, QFont::Weight weight) {
-  QFont font(uiFontFamily());
-  font.setPointSizeF(pointSize);
-  font.setWeight(weight);
-  // Disable GDI integer-pixel hinting so fractional DPI scaling (125%/150%)
-  // renders CJK horizontal strokes cleanly via DirectWrite/FreeType AA.
-  font.setHintingPreference(QFont::PreferNoHinting);
-  font.setStyleStrategy(QFont::PreferAntialias);
-  return font;
-}
-
-void applyAppFont(QApplication &app) {
-  const QFont font = uiFont(10.0);
-  app.setFont(font);
-  for (const char *cls : kPerClassFontOverrides)
-    app.setFont(font, cls);
-#ifdef Q_OS_WIN
-  if (!app.property("_vt_popup_filter_installed").toBool()) {
-    app.installEventFilter(new PopupPolishFilter(&app));
-    app.setProperty("_vt_popup_filter_installed", true);
-  }
-#endif
-}
-
-void applyWindowsTitlebar(QWidget *widget, bool dark) {
-#ifdef Q_OS_WIN
-  if (!widget)
-    return;
-  const auto hwnd = reinterpret_cast<HWND>(widget->winId());
-  if (!hwnd)
-    return;
-  const BOOL useDark = dark ? TRUE : FALSE;
-  DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &useDark,
-                        sizeof(useDark));
-  const COLORREF caption = dark ? RGB(0x11, 0x13, 0x18) : RGB(0xff, 0xff, 0xff);
-  DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption,
-                        sizeof(caption));
-#else
-  Q_UNUSED(widget);
-  Q_UNUSED(dark);
-#endif
-}
-} // namespace vt
 
 static QFont barFont(int size = 10) { return vt::uiFont(size, QFont::Medium); }
 static QFont profileFont() { return vt::uiFont(9.0, QFont::Medium); }
@@ -389,4 +269,46 @@ void Skin::paint(QPainter &p, const BarLayout &row, const BarView &view) const {
     p.drawLine(x - 5, y - 5, x + 5, y + 5);
     p.drawLine(x - 5, y + 5, x + 5, y - 5);
   }
+}
+
+void pushAudioLevel(BarView &view, int value) {
+  auto &peaks = view.peaks;
+  std::rotate(peaks.begin(), peaks.begin() + 1, peaks.end());
+  peaks.back() = qRound(10 * std::sqrt(value / 100.0));
+}
+QString compactProfileName(QString name) {
+  name.remove(QStringLiteral("（默认）"));
+  name.remove(QStringLiteral("(默认)"));
+  return name.trimmed();
+}
+
+QIcon renderSkinPreview(const Skin &skin, qreal ratio) {
+  QPixmap pixmap(QSize(396, 54) * ratio);
+  pixmap.setDevicePixelRatio(ratio);
+  pixmap.fill(Qt::transparent);
+  QPainter painter(&pixmap);
+  BarView view;
+  view.mode = "idle";
+  view.polish = true;
+  view.profileLabel = QStringLiteral("火山方舟");
+  painter.save();
+  painter.translate(0, (54 - skin.height) / 2.0);
+  const auto idleRow = skin.layout(view);
+  const qreal idleScale =
+      std::min(1.0, 178.0 / std::max(1, idleRow.size.width()));
+  painter.scale(idleScale, idleScale);
+  skin.paint(painter, idleRow, view);
+  painter.restore();
+  view.mode = "recording";
+  view.seconds = 12;
+  view.peaks = {0, 3, 8, 5, 2, 6, 10, 7, 4, 6, 3, 1, 4, 0};
+  painter.translate(188, (54 - skin.height) / 2.0);
+  const auto row = skin.layout(view);
+  const qreal scale = std::min(1.0, 204.0 / std::max(1, row.size.width()));
+  painter.scale(scale, scale);
+  skin.paint(painter, row, view);
+  painter.end();
+  QIcon icon(pixmap);
+  icon.addPixmap(pixmap, QIcon::Selected);
+  return icon;
 }

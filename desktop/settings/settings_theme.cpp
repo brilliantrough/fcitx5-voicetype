@@ -1,5 +1,5 @@
 #include "settings_theme.h"
-#include "ui/skin.h"
+#include "ui/ui_style.h"
 #include <QApplication>
 #include <QLabel>
 #include <QLineEdit>
@@ -135,16 +135,8 @@ QWidget *makeSecretInput(QLineEdit *&edit, const QString &placeholder) {
   return wrap;
 }
 
-static bool resolvedDark(const QString &mode) {
-  if (mode == "dark")
-    return true;
-  if (mode == "light")
-    return false;
-  return QApplication::palette().color(QPalette::Window).lightness() < 128;
-}
-
 void applyTheme(QWidget *dialog, QListWidget *navList, const QString &mode) {
-  const bool dark = resolvedDark(mode);
+  const bool dark = vt::resolveDarkTheme(mode);
   const QString bg = dark ? "#111318" : "#ffffff";
   const QString sidebar = dark ? "#161920" : "#f8f9fb";
   const QString card = dark ? "#181c24" : "#ffffff";

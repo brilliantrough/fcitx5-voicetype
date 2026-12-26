@@ -92,13 +92,6 @@ private:
   void resetUiAfterFailure(const QString &message);
   void fetchChecksumThenDownload(const ReleaseAsset &asset);
   void downloadAsset(const ReleaseAsset &asset, const QString &expectedSha256);
-#ifdef Q_OS_WIN
-  void launchWindowsUpdate(const QString &downloadedFilePath,
-                           const QString &safeName);
-#elif defined(Q_OS_LINUX)
-  void launchLinuxUpdate(const QString &downloadedFilePath,
-                         const QString &safeName);
-#endif
 
   QSettings &settings_;
   ReleaseInfo info_;

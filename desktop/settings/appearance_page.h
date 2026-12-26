@@ -1,9 +1,6 @@
 #pragma once
-#include <QLabel>
-#include <QListWidget>
-#include <QString>
 #include <QWidget>
-
+class SkinPicker;
 namespace vt {
 class AppearancePage final : public QWidget {
   Q_OBJECT
@@ -15,9 +12,6 @@ signals:
   void openRequested();
 
 private:
-  QListWidget *skinList = nullptr;
-  QLabel *skinHint = nullptr;
-  QString configDir;
-  QString target;
+  SkinPicker *picker;
 };
 } // namespace vt

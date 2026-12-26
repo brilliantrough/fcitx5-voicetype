@@ -1,14 +1,12 @@
 #include "updater/updater.h"
-#include "ui/skin.h"
+#include "update_launcher.h"
+#include "ui/ui_style.h"
 
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
-#ifdef Q_OS_LINUX
-#include <QDirIterator>
-#endif
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -19,7 +17,6 @@
 #include <QNetworkRequest>
 #include <QPalette>
 #include <QPlainTextEdit>
-#include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -649,194 +646,17 @@ void UpdateDialog::downloadAsset(const ReleaseAsset &asset,
               return;
             }
 #ifdef Q_OS_WIN
-            launchWindowsUpdate(targetPath, safeName);
-#elif defined(Q_OS_LINUX)
-            launchLinuxUpdate(targetPath, safeName);
+ if(safeName.endsWith(QStringLiteral(".exe"),Qt::CaseInsensitive))statusLabel_->setText(QStringLiteral("校验通过，正在启动安装程序原地升级…"));
+ const QString failure=launchWindowsUpdate(targetPath,safeName);
+#else
+ const QString failure=launchLinuxUpdate(targetPath,safeName);
 #endif
+ if(!failure.isEmpty()){resetUiAfterFailure(failure);return;}
+#ifdef Q_OS_WIN
+ emit installStartedAndShouldQuit();
+#endif
+ close();
           });
 }
-
-#ifdef Q_OS_WIN
-void UpdateDialog::launchWindowsUpdate(const QString &downloadedFilePath,
-                                       const QString &safeName) {
-  if (safeName.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
-    statusLabel_->setText(
-        QStringLiteral("校验通过，正在启动安装程序原地升级…"));
-    const QStringList args = {QStringLiteral("/SILENT"),
-                              QStringLiteral("/CLOSEAPPLICATIONS"),
-                              QStringLiteral("/RESTARTAPPLICATIONS")};
-    if (!QProcess::startDetached(downloadedFilePath, args)) {
-      resetUiAfterFailure(
-          QStringLiteral("无法启动安装程序，请点击「打开发布页」手动安装。"));
-      return;
-    }
-    emit installStartedAndShouldQuit();
-    close();
-    return;
-  }
-
-  // Portable .zip fallback: static UTF-8 BOM script taking all paths as
-  // explicit parameters with -LiteralPath to prevent glob/command injection.
-  const QString appDir =
-      QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
-  const QString exePath =
-      QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
-  const QString zipPath = QDir::toNativeSeparators(downloadedFilePath);
-  const QString workDir = QFileInfo(downloadedFilePath).absolutePath();
-  const QString scriptPath =
-      QDir::toNativeSeparators(workDir + QStringLiteral("/apply_update.ps1"));
-  const qint64 pid = QCoreApplication::applicationPid();
-
-  static const char *kUpdaterPs1 =
-      "param(\r\n"
-      "    [int]$PidToWait,\r\n"
-      "    [string]$ZipPath,\r\n"
-      "    [string]$AppDir,\r\n"
-      "    [string]$ExePath\r\n"
-      ")\r\n"
-      "$ErrorActionPreference = 'Stop'\r\n"
-      "for ($i = 0; $i -lt 60; $i++) {\r\n"
-      "    if (-not (Get-Process -Id $PidToWait -ErrorAction SilentlyContinue)) { break }\r\n"
-      "    Start-Sleep -Milliseconds 250\r\n"
-      "}\r\n"
-      "$stage = Join-Path $env:TEMP ('vt_stage_' + [guid]::NewGuid().ToString('N'))\r\n"
-      "Expand-Archive -LiteralPath $ZipPath -DestinationPath $stage -Force\r\n"
-      "$inner = Get-ChildItem -LiteralPath $stage -Force\r\n"
-      "$src = if ($inner.Count -eq 1 -and $inner[0].PSIsContainer) { $inner[0].FullName } else { $stage }\r\n"
-      "Get-ChildItem -LiteralPath $src -Force | ForEach-Object {\r\n"
-      "    Copy-Item -LiteralPath $_.FullName -Destination $AppDir -Recurse -Force\r\n"
-      "}\r\n"
-      "Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue\r\n"
-      "Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue\r\n"
-      "Start-Process -FilePath $ExePath -WorkingDirectory $AppDir\r\n"
-      "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n";
-
-  QByteArray scriptBytes("\xEF\xBB\xBF", 3);
-  scriptBytes.append(kUpdaterPs1);
-
-  QSaveFile sf(scriptPath);
-  if (!sf.open(QIODevice::WriteOnly) ||
-      sf.write(scriptBytes) != scriptBytes.size() || !sf.commit()) {
-    resetUiAfterFailure(
-        QStringLiteral("无法生成便携版更新脚本，请手动解压覆盖。"));
-    return;
-  }
-
-  const QStringList args = {
-      QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
-      QStringLiteral("Bypass"),     QStringLiteral("-WindowStyle"),
-      QStringLiteral("Hidden"),     QStringLiteral("-File"),
-      scriptPath,                   QStringLiteral("-PidToWait"),
-      QString::number(pid),         QStringLiteral("-ZipPath"),
-      zipPath,                      QStringLiteral("-AppDir"),
-      appDir,                       QStringLiteral("-ExePath"),
-      exePath};
-  if (!QProcess::startDetached(QStringLiteral("powershell.exe"), args)) {
-    resetUiAfterFailure(
-        QStringLiteral("无法启动便携版更新进程，请手动解压覆盖。"));
-    return;
-  }
-  emit installStartedAndShouldQuit();
-  close();
-}
-#elif defined(Q_OS_LINUX)
-void UpdateDialog::launchLinuxUpdate(const QString &downloadedFilePath,
-                                     const QString &safeName) {
-  const QString workDir = QFileInfo(downloadedFilePath).absolutePath();
-  auto fail = [&](const QString &msg) {
-    QDir(workDir).removeRecursively();
-    resetUiAfterFailure(msg);
-  };
-  if (!safeName.endsWith(QStringLiteral(".tar.gz"), Qt::CaseInsensitive)) {
-    fail(QStringLiteral("不支持的 Linux 更新包格式，请点击「打开发布页」。"));
-    return;
-  }
-  const QString stageDir = QDir(workDir).filePath(QStringLiteral("stage"));
-  if (!QDir().mkpath(stageDir)) {
-    fail(QStringLiteral("无法创建解压目录，请检查权限。"));
-    return;
-  }
-  const QStringList tarArgs = {QStringLiteral("--no-same-owner"),
-                               QStringLiteral("--no-same-permissions"),
-                               QStringLiteral("-xzf"), downloadedFilePath,
-                               QStringLiteral("-C"), stageDir};
-  if (QProcess::execute(QStringLiteral("tar"), tarArgs) != 0) {
-    fail(QStringLiteral("解压 Linux 更新包失败，已中止更新。"));
-    return;
-  }
-  // Reject any symlink inside the extracted archive to block tar-slip/escapes.
-  QDirIterator it(stageDir,
-                  QDir::AllEntries | QDir::Hidden | QDir::System |
-                      QDir::NoDotAndDotDot,
-                  QDirIterator::Subdirectories);
-  while (it.hasNext()) {
-    it.next();
-    if (it.fileInfo().isSymLink()) {
-      fail(QStringLiteral("更新包包含非法符号链接，已中止更新。"));
-      return;
-    }
-  }
-  const QFileInfoList topEntries =
-      QDir(stageDir).entryInfoList(QDir::NoDotAndDotDot | QDir::AllEntries);
-  const QString srcRoot =
-      (topEntries.size() == 1 && topEntries.first().isDir())
-          ? topEntries.first().absoluteFilePath()
-          : stageDir;
-  for (const auto *req : {"libvoicetype.so", "voicetype-bar", "voicetype.conf",
-                          "voicetype-bar.service", "install"}) {
-    const QFileInfo fi(QDir(srcRoot).filePath(QString::fromLatin1(req)));
-    if (fi.isSymLink() || !fi.isFile()) {
-      fail(QStringLiteral("更新包缺少必要文件 %1，已中止更新。")
-               .arg(QString::fromLatin1(req)));
-      return;
-    }
-  }
-
-  const QString scriptPath =
-      QDir(workDir).filePath(QStringLiteral("apply_update.sh"));
-  static const char *kUpdaterSh =
-      "#!/bin/sh\n"
-      "set -eu\n"
-      "SRC=\"$1\"\n"
-      "WORKDIR=\"$2\"\n"
-      "LOG=\"${XDG_STATE_HOME:-$HOME/.local/state}/voicetype/last-update.log\"\n"
-      "mkdir -p \"$(dirname \"$LOG\")\"\n"
-      "trap 'rm -rf \"$WORKDIR\"' EXIT\n"
-      "if python3 -I \"$SRC/install\" --from-dir \"$SRC\" -y --gui-elevate >\"$LOG\" 2>&1; then\n"
-      "  command -v notify-send >/dev/null 2>&1 && notify-send \"VoiceType\" \"已升级到最新版本\" || true\n"
-      "else\n"
-      "  ERR=$(tail -n 3 \"$LOG\" 2>/dev/null || printf '%s' \"请查看 $LOG\")\n"
-      "  command -v notify-send >/dev/null 2>&1 && notify-send -u critical -- \"VoiceType 更新失败\" \"$ERR\" || true\n"
-      "  exit 1\n"
-      "fi\n";
-  QSaveFile sf(scriptPath);
-  if (!sf.open(QIODevice::WriteOnly) || sf.write(kUpdaterSh) <= 0 ||
-      !sf.commit()) {
-    fail(QStringLiteral("无法生成 Linux 更新脚本，请检查权限。"));
-    return;
-  }
-
-  // Launch outside voicetype-bar.service's cgroup so restarting the user
-  // service during installation does not kill the updater mid-flight.
-  const QString systemdRun =
-      QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
-  bool started = false;
-  if (!systemdRun.isEmpty()) {
-    started = QProcess::startDetached(
-        systemdRun,
-        {QStringLiteral("--user"), QStringLiteral("--scope"),
-         QStringLiteral("--collect"), QStringLiteral("/bin/sh"), scriptPath,
-         srcRoot, workDir});
-  } else {
-    started = QProcess::startDetached(QStringLiteral("/bin/sh"),
-                                      {scriptPath, srcRoot, workDir});
-  }
-  if (!started) {
-    fail(QStringLiteral("无法启动后台更新进程，请手动升级。"));
-    return;
-  }
-  close();
-}
-#endif
 
 } // namespace vt

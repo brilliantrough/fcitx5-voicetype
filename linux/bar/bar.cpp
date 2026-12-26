@@ -1,8 +1,10 @@
 #include "config/quick_ops.h"
 #include "linux/bar/bar_position.h"
 #include "settings/settings_dialog.h"
+#include "ui/quick_menu_panel.h"
+#include "ui/skin_store.h"
+#include "ui/ui_style.h"
 #include "updater/updater.h"
-#include "ui/skin_picker.h"
 #include <LayerShellQt/Window>
 #include <QApplication>
 #include <QDBusConnection>
@@ -10,14 +12,10 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusServiceWatcher>
 #include <QElapsedTimer>
-#include <QFrame>
-#include <QHBoxLayout>
-#include <QLabel>
 #include <QMouseEvent>
 #include <QNetworkProxyFactory>
 #include <QPainter>
 #include <QPointer>
-#include <QPushButton>
 #include <QScreen>
 #include <QSettings>
 #include <QStandardPaths>
@@ -26,17 +24,9 @@
 #include <QWidget>
 #include <QWindow>
 #include <algorithm>
-#include <cmath>
-
 using Layer = LayerShellQt::Window;
 static const QString service = QStringLiteral("org.fcitx.VoiceType");
 static const QString path = QStringLiteral("/VoiceType");
-
-static QString compactProfileName(QString name) {
-  name.remove(QStringLiteral("（默认）"));
-  name.remove(QStringLiteral("(默认)"));
-  return name.trimmed();
-}
 
 class Bar : public QWidget {
   Q_OBJECT
@@ -64,9 +54,8 @@ class Bar : public QWidget {
 
   QWidget quickMenu{nullptr, Qt::FramelessWindowHint |
                                  Qt::WindowDoesNotAcceptFocus | Qt::Tool};
-  QVBoxLayout *quickMenuBody = nullptr;
 
-  SkinPicker picker{settings, config + "themes"};
+  SkinStore skins{settings, config};
   QPointer<SettingsDialog> activeSettings;
   vt::UpdateManager updater{settings, this};
 
@@ -94,7 +83,7 @@ class Bar : public QWidget {
     preview.hide();
     syncBarLabels();
     view.notice = notice.isActive() ? recent.summary : QString();
-    row = picker.current().layout(view);
+    row = skins.current().layout(view);
     setFixedSize(row.size);
     Layer::get(windowHandle())->setDesiredSize(size());
     position = place(
@@ -103,7 +92,7 @@ class Bar : public QWidget {
 
   void applyQuickMenuStyle() {
     quickMenu.setStyleSheet(
-        SettingsDialog::quickMenuStyle(VoiceConfig(config), settings));
+        vt::quickMenuStyleSheet(VoiceConfig(config).theme(settings)));
     quickMenu.setFont(vt::uiFont(10.0));
     vt::applyAppFont(*qApp);
   }
@@ -113,13 +102,6 @@ class Bar : public QWidget {
     quickMenu.setAttribute(Qt::WA_TranslucentBackground);
     auto *outer = new QVBoxLayout(&quickMenu);
     outer->setContentsMargins(0, 0, 0, 0);
-    auto *card = new QFrame;
-    card->setObjectName("quickCard");
-    outer->addWidget(card);
-    quickMenuBody = new QVBoxLayout(card);
-    quickMenuBody->setContentsMargins(10, 10, 10, 10);
-    quickMenuBody->setSpacing(4);
-
     quickMenu.winId();
     auto *panel = Layer::get(quickMenu.windowHandle());
     panel->setScope("voicetype-menu");
@@ -128,39 +110,12 @@ class Bar : public QWidget {
     panel->setExclusiveZone(-1);
     panel->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
 
-    connect(&picker, &SkinPicker::changed, this, &Bar::resizeBar);
-  }
-
-  void addMenuDivider() {
-    auto *line = new QFrame;
-    line->setObjectName("divider");
-    quickMenuBody->addWidget(line);
-  }
-
-  QPushButton *addToggleMenuRow(const QString &title, bool on,
-                                const QString &stateText) {
-    auto *btn = new QPushButton;
-    btn->setProperty("menuRow", true);
-    btn->setFocusPolicy(Qt::NoFocus);
-    btn->setCursor(Qt::PointingHandCursor);
-    btn->setMinimumHeight(32);
-    auto *hl = new QHBoxLayout(btn);
-    hl->setContentsMargins(8, 4, 8, 4);
-    hl->setSpacing(8);
-    auto *lbl = new QLabel(title);
-    lbl->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto *pill = new QLabel(stateText);
-    pill->setProperty("pill", on ? "on" : "off");
-    pill->setAttribute(Qt::WA_TransparentForMouseEvents);
-    hl->addWidget(lbl, 1);
-    hl->addWidget(pill);
-    quickMenuBody->addWidget(btn);
-    return btn;
+    connect(&skins, &SkinStore::changed, this, &Bar::resizeBar);
   }
 
   void togglePolishFlag() {
     const auto on = vt::readPolishEnabled(config);
-    if (on && !*on && vt::readQuickProfiles(config).isEmpty()) {
+    if (on && !*on && !vt::hasActiveProfile(config)) {
       openSettings(SettingsDialog::PolishPage);
       return;
     }
@@ -178,170 +133,48 @@ class Bar : public QWidget {
   }
 
   void populateQuickMenu() {
-    while (QLayoutItem *it = quickMenuBody->takeAt(0)) {
-      if (auto *w = it->widget()) {
-        w->hide();
-        w->setParent(nullptr);
-        w->deleteLater();
-      }
-      delete it;
+    if (auto *item = quickMenu.layout()->takeAt(0)) {
+      item->widget()->hide();
+      item->widget()->deleteLater();
+      delete item;
     }
     applyQuickMenuStyle();
-
-    // Header
-    auto *headRow = new QWidget;
-    auto *hl = new QHBoxLayout(headRow);
-    hl->setContentsMargins(6, 2, 2, 4);
-    hl->setSpacing(6);
-    auto *title = new QLabel("VoiceType 快捷设置");
-    title->setObjectName("menuTitle");
-    auto *statusDot = new QLabel(view.mode == "offline" ? "离线" : "就绪");
-    statusDot->setProperty("pill", view.mode == "offline" ? "off" : "on");
-    auto *closeBtn = new QPushButton("×");
-    closeBtn->setObjectName("closeBtn");
-    closeBtn->setFocusPolicy(Qt::NoFocus);
-    closeBtn->setCursor(Qt::PointingHandCursor);
-    connect(closeBtn, &QPushButton::clicked, &quickMenu, &QWidget::hide);
-    hl->addWidget(title);
-    hl->addWidget(statusDot);
-    hl->addStretch(1);
-    hl->addWidget(closeBtn);
-    quickMenuBody->addWidget(headRow);
-
-    addMenuDivider();
-
-    // Quick toggles
-    const bool polishOn =
-        vt::readPolishEnabled(config).value_or(false);
-    auto *polishRow = addToggleMenuRow("AI 文本润色", polishOn,
-                                       polishOn ? "已开启" : "已关闭");
-    connect(polishRow, &QPushButton::clicked, this, [this] {
-      togglePolishFlag();
-      QTimer::singleShot(0, this, [this] {
-        if (quickMenu.isVisible())
-          showQuickMenu();
-      });
+    const auto book = vt::readWordBookEnabled(config);
+    auto *card = new vt::QuickMenuPanel(
+        quickMenu, {view.mode != "offline", view.polish, book,
+                    vt::readQuickProfiles(config), recent.summary});
+    quickMenu.layout()->addWidget(card);
+    connect(card, &vt::QuickMenuPanel::closeRequested, &quickMenu,
+            &QWidget::hide);
+    connect(card, &vt::QuickMenuPanel::polishRequested, this,
+            &Bar::togglePolishFlag);
+    connect(card, &vt::QuickMenuPanel::wordBookRequested, this, [this, book] {
+      if (!book)
+        return openSettings(SettingsDialog::WordBookPage);
+      QString error;
+      if (!vt::toggleWordBookEnabled(config, !*book, error))
+        return message("错词本切换失败");
+      showQuickMenu();
     });
-
-    const auto wbState = vt::readWordBookEnabled(config);
-    const bool wbOn = wbState.value_or(false);
-    auto *wbRow =
-        addToggleMenuRow("本地错词本", wbOn,
-                         !wbState ? "配置异常" : (wbOn ? "已开启" : "已关闭"));
-    connect(wbRow, &QPushButton::clicked, this, [this, wbState, wbOn] {
-      if (!wbState) {
-        openSettings(SettingsDialog::WordBookPage);
-        return;
-      }
-      QString err;
-      if (!vt::toggleWordBookEnabled(config, !wbOn, err))
-        message("错词本切换失败");
-      QTimer::singleShot(0, this, [this] {
-        if (quickMenu.isVisible())
-          showQuickMenu();
-      });
-    });
-
-    // Quick polish instance switcher
-    const QFontMetrics fm(font());
-    const auto profiles = vt::readQuickProfiles(config);
-    if (!profiles.isEmpty()) {
-      addMenuDivider();
-      auto *sec = new QLabel("润色模型实例");
-      sec->setProperty("section", true);
-      quickMenuBody->addWidget(sec);
-      for (const auto &p : profiles) {
-        auto *btn = new QPushButton;
-        btn->setProperty("menuRow", true);
-        btn->setProperty("active", p.active);
-        btn->setFocusPolicy(Qt::NoFocus);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setMinimumHeight(30);
-        const QString rawSub =
-            p.configured ? p.model : QStringLiteral("未配置");
-        btn->setToolTip(p.name + " · " + rawSub);
-        auto *rowLayout = new QHBoxLayout(btn);
-        rowLayout->setContentsMargins(8, 3, 8, 3);
-        rowLayout->setSpacing(6);
-        auto *mark = new QLabel(p.active ? "✓" : " ");
-        mark->setFixedWidth(12);
-        mark->setAttribute(Qt::WA_TransparentForMouseEvents);
-        auto *name = new QLabel(fm.elidedText(p.name, Qt::ElideRight, 118));
-        name->setAttribute(Qt::WA_TransparentForMouseEvents);
-        auto *sub = new QLabel(fm.elidedText(rawSub, Qt::ElideRight, 102));
-        sub->setProperty("muted", true);
-        sub->setAttribute(Qt::WA_TransparentForMouseEvents);
-        rowLayout->addWidget(mark);
-        rowLayout->addWidget(name);
-        rowLayout->addStretch(1);
-        rowLayout->addWidget(sub);
-        connect(btn, &QPushButton::clicked, this, [this, p] {
-          if (!p.configured) {
-            openSettings(SettingsDialog::PolishPage);
-            return;
-          }
-          QString err;
-          if (vt::switchActivePolishProfile(config, p.id, err)) {
-            resizeBar();
-            QTimer::singleShot(0, this, [this] {
-              if (quickMenu.isVisible())
-                showQuickMenu();
+    connect(card, &vt::QuickMenuPanel::profileRequested, this,
+            [this](const QuickProfileItem &p) {
+              if (!p.configured)
+                return openSettings(SettingsDialog::PolishPage);
+              QString error;
+              if (!vt::switchActivePolishProfile(config, p.id, error))
+                return message("切换实例失败");
+              resizeBar();
+              showQuickMenu();
             });
-          } else {
-            message("切换实例失败");
-          }
-        });
-        quickMenuBody->addWidget(btn);
-      }
-    }
-
-    addMenuDivider();
-
-    // Recent dictation comparison shortcut -> opens unified SettingsDialog
-    // ComparePage
-    auto *cmpBtn = new QPushButton;
-    cmpBtn->setProperty("menuRow", true);
-    cmpBtn->setFocusPolicy(Qt::NoFocus);
-    cmpBtn->setCursor(Qt::PointingHandCursor);
-    cmpBtn->setMinimumHeight(32);
-    const QString rawSummary =
-        recent.summary.isEmpty() ? QStringLiteral("暂无记录") : recent.summary;
-    cmpBtn->setToolTip(rawSummary);
-    auto *cmpLayout = new QHBoxLayout(cmpBtn);
-    cmpLayout->setContentsMargins(8, 4, 8, 4);
-    cmpLayout->setSpacing(8);
-    auto *cmpLbl = new QLabel("最近听写对比");
-    cmpLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto *cmpMeta = new QLabel(fm.elidedText(rawSummary, Qt::ElideRight, 138));
-    cmpMeta->setProperty("muted", true);
-    cmpMeta->setAttribute(Qt::WA_TransparentForMouseEvents);
-    cmpLayout->addWidget(cmpLbl);
-    cmpLayout->addStretch(1);
-    cmpLayout->addWidget(cmpMeta);
-    connect(cmpBtn, &QPushButton::clicked, this,
+    connect(card, &vt::QuickMenuPanel::compareRequested, this,
             [this] { openSettings(SettingsDialog::ComparePage); });
-    quickMenuBody->addWidget(cmpBtn);
-
-    auto *updateBtn = new QPushButton("检查更新…");
-    updateBtn->setProperty("menuRow", true);
-    updateBtn->setFocusPolicy(Qt::NoFocus);
-    updateBtn->setCursor(Qt::PointingHandCursor);
-    connect(updateBtn, &QPushButton::clicked, this, [this] {
+    connect(card, &vt::QuickMenuPanel::updateRequested, this, [this] {
       quickMenu.hide();
       updater.checkForUpdates(false);
     });
-    quickMenuBody->addWidget(updateBtn);
-
-    // Primary button: unified modern SettingsDialog
-    auto *settingsBtn = new QPushButton("详细设置…");
-    settingsBtn->setObjectName("openSettingsBtn");
-    settingsBtn->setFocusPolicy(Qt::NoFocus);
-    settingsBtn->setCursor(Qt::PointingHandCursor);
-    connect(settingsBtn, &QPushButton::clicked, this,
+    connect(card, &vt::QuickMenuPanel::settingsRequested, this,
             [this] { openSettings(SettingsDialog::GeneralPage); });
-    quickMenuBody->addWidget(settingsBtn);
   }
-
   void showQuickMenu() {
     populateQuickMenu();
     constexpr int menuWidth = 284;
@@ -453,9 +286,7 @@ private slots:
   void level(int value) {
     if (view.mode != "recording")
       return;
-    auto &peaks = view.peaks;
-    std::rotate(peaks.begin(), peaks.begin() + 1, peaks.end());
-    peaks.back() = qRound(10 * std::sqrt(value / 100.0));
+    pushAudioLevel(view, value);
     update();
   }
 
@@ -554,8 +385,7 @@ private:
     SettingsDialog dialog(settings, config, fcitxConfig, view.mode != "offline",
                           recent);
     activeSettings = &dialog;
-    connect(&dialog, &SettingsDialog::skinChanged, &picker,
-            &SkinPicker::reload);
+    connect(&dialog, &SettingsDialog::skinChanged, &skins, &SkinStore::reload);
     connect(&dialog, &SettingsDialog::comparisonCleared, this, [this] {
       recent = {};
       notice.stop();
@@ -652,7 +482,7 @@ public:
     QPainter p(&window);
     if (view.mode == "recording")
       view.seconds = elapsed.elapsed() / 1000;
-    picker.current().paint(p, row, view);
+    skins.current().paint(p, row, view);
   }
 };
 

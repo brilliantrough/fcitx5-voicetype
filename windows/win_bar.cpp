@@ -1,14 +1,14 @@
-#include "config/quick_ops.h"
 #include "win_bar.h"
+#include "config/quick_ops.h"
+#include "ui/quick_menu_panel.h"
+#include "ui/skin_store.h"
+#include "ui/ui_style.h"
 #include <QApplication>
-#include <QFrame>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
 #include <algorithm>
-#include <cmath>
 #include <stdexcept>
 
 namespace vt {
@@ -42,11 +42,11 @@ QIcon trayIcon(bool recording, bool failed) {
 } // namespace
 
 WinBar::WinBar(const QString &dir)
-    : WinPlatform(nullptr), dir_(dir), picker_(prefs_, dir + "/themes"),
+    : WinPlatform(nullptr), dir_(dir), skins_(prefs_, dir),
       updater_(prefs_, this) {
   WinPlatform::window = handle();
   setCursor(Qt::PointingHandCursor);
-  connect(&picker_, &SkinPicker::changed, this, &WinBar::refresh);
+  connect(&skins_, &SkinStore::changed, this, &WinBar::refresh);
   connect(&clock_, &QTimer::timeout, this, [this] {
     view_.seconds = static_cast<int>(elapsed_.elapsed() / 1000);
     update();
@@ -76,9 +76,7 @@ WinBar::WinBar(const QString &dir)
               updater_.showUpdateDialog(info, nullptr);
             } else if (tray_.isVisible()) {
               tray_.showMessage(
-                  "VoiceType",
-                  QStringLiteral("发现新版本 v%1，空闲时点击托盘「检查更新」升级")
-                      .arg(info.version),
+                  "VoiceType", QStringLiteral("有新版本 v%1").arg(info.version),
                   QSystemTrayIcon::Information);
             }
           });
@@ -86,8 +84,7 @@ WinBar::WinBar(const QString &dir)
           [this](const QString &ver, bool silent) {
             if (silent)
               return;
-            const QString msg =
-                QStringLiteral("已是最新版本 v%1").arg(ver);
+            const QString msg = QStringLiteral("已是最新版 v%1").arg(ver);
             view_.notice = msg;
             notice_.start(2600);
             refresh();
@@ -95,9 +92,9 @@ WinBar::WinBar(const QString &dir)
               tray_.showMessage("VoiceType", msg, QSystemTrayIcon::Information);
           });
   connect(&updater_, &UpdateManager::checkFailed, this,
-          [this](const QString &err, bool silent) {
+          [this](const QString &, bool silent) {
             if (!silent)
-              showFailure(err);
+              showFailure("检查更新失败");
           });
   connect(&updater_, &UpdateManager::restartRequiredForUpdate, qApp,
           &QApplication::quit);
@@ -154,7 +151,7 @@ void WinBar::reload() {
   preview_.setHotkeyLabel(hotkeyText);
   ready_ = controller_.reload(general["audio_device"].toString().toStdString(),
                               general["audio_pre_roll"].toBool());
-  picker_.reload();
+  skins_.reload();
   if (!ready_)
     showFailure("请在设置中检查语音引擎、密钥和麦克风");
 }
@@ -192,10 +189,10 @@ void WinBar::refresh() {
   if (view_.polish)
     for (const auto &profile : vt::readQuickProfiles(dir_))
       if (profile.active)
-        view_.profileLabel = QString(profile.name).remove("（默认）");
-  row_ = picker_.current().layout(view_);
+        view_.profileLabel = compactProfileName(profile.name);
+  row_ = skins_.current().layout(view_);
   setFixedSize(row_.size);
-  preview_.setSkin(picker_.current());
+  preview_.setSkin(skins_.current());
   if (!dragging_)
     restorePosition();
   else if (preview_.isVisible())
@@ -282,9 +279,7 @@ void WinBar::sessionAnchor(const AnchorRect &anchor) {
 void WinBar::level(int value) {
   if (view_.mode != "recording")
     return;
-  auto &peaks = view_.peaks;
-  std::rotate(peaks.begin(), peaks.begin() + 1, peaks.end());
-  peaks.back() = qRound(10 * std::sqrt(value / 100.0));
+  pushAudioLevel(view_, value);
   update();
 }
 
@@ -298,9 +293,11 @@ void WinBar::delivered(const std::string &raw, const std::string &text,
                                            QString::fromStdString(reason), ms);
   if (settings_)
     settings_->setRecentComparison(recent_);
-  view_.notice = recent_.summary;
-  notice_.start(2600);
-  refresh();
+  if (reason != "raw" && view_.mode == "idle") {
+    view_.notice = recent_.summary;
+    notice_.start(2600);
+    refresh();
+  }
 }
 
 void WinBar::openSettings(SettingsDialog::Page page) {
@@ -309,8 +306,8 @@ void WinBar::openSettings(SettingsDialog::Page page) {
     settings_ = new SettingsDialog(prefs_, dir_, {}, ready_, recent_);
     settings_->setAttribute(Qt::WA_DeleteOnClose);
     connect(settings_, &SettingsDialog::settingsApplied, this, &WinBar::reload);
-    connect(settings_, &SettingsDialog::skinChanged, &picker_,
-            &SkinPicker::reload);
+    connect(settings_, &SettingsDialog::skinChanged, &skins_,
+            &SkinStore::reload);
     connect(settings_, &SettingsDialog::comparisonCleared, this, [this] {
       recent_ = {};
       view_.notice.clear();
@@ -345,12 +342,8 @@ void WinBar::selectPreviewPosition(const QString &mode) {
 }
 
 void WinBar::togglePolish() {
-  if (!view_.polish) {
-    const auto profiles = vt::readQuickProfiles(dir_);
-    if (std::none_of(profiles.begin(), profiles.end(),
-                     [](const auto &p) { return p.active && p.configured; }))
-      return openSettings(SettingsDialog::PolishPage);
-  }
+  if (!view_.polish && !hasActiveProfile(dir_))
+    return openSettings(SettingsDialog::PolishPage);
   QString problem;
   if (!vt::togglePolishEnabled(dir_, !view_.polish, problem))
     return showFailure(problem);
@@ -386,9 +379,9 @@ void WinBar::populateTray() {
            {"跟随输入框/光标（自动回退）", "caret"},
            {"关闭实时预览", "off"}}) {
     const QString mode = QString::fromLatin1(key);
-    auto *action = previewMenu->addAction(
-        QString::fromUtf8(label), this,
-        [this, mode] { selectPreviewPosition(mode); });
+    auto *action =
+        previewMenu->addAction(QString::fromUtf8(label), this,
+                               [this, mode] { selectPreviewPosition(mode); });
     action->setCheckable(true);
     action->setChecked(previewPosition_ == mode);
   }
@@ -411,60 +404,42 @@ void WinBar::toggleMenu() {
     old->widget()->deleteLater();
     delete old;
   }
-  menu_.setStyleSheet(
-      SettingsDialog::quickMenuStyle(VoiceConfig(dir_), prefs_));
+  menu_.setStyleSheet(vt::quickMenuStyleSheet(VoiceConfig(dir_).theme(prefs_)));
   menu_.setFont(vt::uiFont(10.0));
   vt::applyAppFont(*qApp);
-  auto *card = new QFrame;
+  const auto book = readWordBookEnabled(dir_);
+  auto *card =
+      new QuickMenuPanel(menu_, {ready_, view_.polish, book,
+                                 readQuickProfiles(dir_), recent_.summary});
   menu_.layout()->addWidget(card);
-  card->setObjectName("quickCard");
-  auto *body = new QVBoxLayout(card);
-  body->setSpacing(4);
-  auto add = [this, body](const QString &title, auto callback) {
-    auto *button = new QPushButton(title);
-    button->setFocusPolicy(Qt::NoFocus);
-    button->setProperty("menuRow", true);
-    button->setCursor(Qt::PointingHandCursor);
-    body->addWidget(button);
-    connect(button, &QPushButton::clicked, this, [this, callback] {
-      menu_.hide();
-      callback();
-    });
-    return button;
-  };
-  auto *header = new QHBoxLayout;
-  auto *title = new QLabel("VoiceType 快捷设置");
-  title->setObjectName("menuTitle");
-  header->addWidget(title, 1);
-  auto *closeButton = new QPushButton("×");
-  closeButton->setObjectName("closeBtn");
-  closeButton->setFocusPolicy(Qt::NoFocus);
-  connect(closeButton, &QPushButton::clicked, &menu_, &QWidget::hide);
-  header->addWidget(closeButton);
-  body->addLayout(header);
-  add(view_.polish ? "AI 文本润色 · 已开启" : "AI 文本润色 · 已关闭",
-      [this] { togglePolish(); });
-  const auto book = vt::readWordBookEnabled(dir_);
-  add(!book ? "错词本配置异常"
-            : (*book ? "本地错词本 · 已开启" : "本地错词本 · 已关闭"),
-      [this, book] {
-        QString problem;
-        if (!vt::toggleWordBookEnabled(dir_, !book.value_or(false),
-                                                   problem))
-          showFailure(problem);
-      });
-  auto *section = new QLabel("润色模型实例");
-  section->setProperty("section", true);
-  body->addWidget(section);
-  for (const auto &p : vt::readQuickProfiles(dir_)) {
-    const auto label = p.name + " · " + (p.configured ? p.model : "未配置");
-    add(fontMetrics().elidedText(label, Qt::ElideRight, 236), [this, p] {
-      selectProfile(p);
-    })->setProperty("active", p.active);
-  }
-  add("最近听写对比", [this] { openSettings(SettingsDialog::ComparePage); });
-  add("检查更新…", [this] { updater_.checkForUpdates(false); });
-  add("详细设置…", [this] { wake(true); })->setObjectName("openSettingsBtn");
+  connect(card, &QuickMenuPanel::closeRequested, &menu_, &QWidget::hide);
+  connect(card, &QuickMenuPanel::polishRequested, this, [this] {
+    menu_.hide();
+    togglePolish();
+  });
+  connect(card, &QuickMenuPanel::wordBookRequested, this, [this, book] {
+    menu_.hide();
+    if (!book)
+      return openSettings(SettingsDialog::WordBookPage);
+    QString problem;
+    if (!toggleWordBookEnabled(dir_, !*book, problem))
+      showFailure(problem);
+  });
+  connect(card, &QuickMenuPanel::profileRequested, this,
+          [this](const QuickProfileItem &p) {
+            menu_.hide();
+            selectProfile(p);
+          });
+  connect(card, &QuickMenuPanel::compareRequested, this,
+          [this] { openSettings(SettingsDialog::ComparePage); });
+  connect(card, &QuickMenuPanel::updateRequested, this, [this] {
+    menu_.hide();
+    updater_.checkForUpdates(false);
+  });
+  connect(card, &QuickMenuPanel::settingsRequested, this, [this] {
+    menu_.hide();
+    wake(true);
+  });
   menu_.setFixedWidth(284);
   menu_.adjustSize();
   RECT bar{};
@@ -492,7 +467,7 @@ bool WinBar::nativeEvent(const QByteArray &type, void *message,
 
 void WinBar::paintEvent(QPaintEvent *) {
   QPainter painter(this);
-  picker_.current().paint(painter, row_, view_);
+  skins_.current().paint(painter, row_, view_);
 }
 
 void WinBar::mousePressEvent(QMouseEvent *e) {

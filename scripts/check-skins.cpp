@@ -1,3 +1,5 @@
+#include "ui/ui_style.h"
+#include "ui/skin_store.h"
 #include "config/quick_ops.h"
 #include "linux/bar/bar_position.h"
 #include "settings/settings_dialog.h"
@@ -66,7 +68,10 @@ int main(int argc, char **argv) {
   const auto themes = dir.filePath("themes");
   if (!QDir().mkpath(themes))
     qFatal("Cannot create isolated theme directory");
-  SkinPicker picker(settings, themes);
+  SkinStore store(settings,dir.path());
+  SkinPicker picker(themes);
+  picker.reload(settings.value("skin").toString());
+  QObject::connect(&picker,&SkinPicker::skinSelected,&store,[&](const QString &id){settings.setValue("skin",id);store.reload();});
   auto *list = picker.findChild<QListWidget *>();
   const auto builtins = QDir(":/themes").entryList({"*.json"});
   if (!list || builtins.size() < 3 || list->count() != builtins.size() ||
@@ -76,7 +81,7 @@ int main(int argc, char **argv) {
   BarView view;
   view.mode = "idle";
   view.profileLabel = QStringLiteral("火山方舟");
-  const auto classic = picker.current().layout(view);
+  const auto classic = store.current().layout(view);
   if (classic.size.height() != 30 || !classic.polish.contains(48, 15) ||
       classic.profile.isEmpty() || classic.settings.isEmpty() ||
       classic.profile.left() != classic.polish.right() + 1 ||
@@ -129,7 +134,8 @@ int main(int argc, char **argv) {
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
       qFatal("Cannot write synthetic skin");
     file.close();
-    picker.reload();
+    picker.refresh();
+    store.reload();
   };
   save();
   if (list->count() != builtins.size() + 1)
@@ -137,7 +143,7 @@ int main(int argc, char **argv) {
   list->itemClicked(list->item(builtins.size()));
   settings.sync();
   QSettings restored(ini, QSettings::IniFormat);
-  SkinPicker restarted(restored, themes);
+  SkinStore restarted(restored,dir.path());
   view.notice = "已纠错";
   auto idle = restarted.current().layout(view);
   if (idle.mic.width() != 40 || idle.polish.width() != 37 ||
@@ -146,15 +152,15 @@ int main(int argc, char **argv) {
       idle.notice.left() != idle.mic.right() + 1)
     qFatal("Selection, position or notice geometry not preserved");
   view.mode = "recording";
-  if (!picker.current().layout(view).cancel.contains(18, 22))
+  if (!store.current().layout(view).cancel.contains(18, 22))
     qFatal("Cancel target did not move with the skin");
   skin["height"] = 50;
   save();
-  if (picker.current().height != 50)
+  if (store.current().height != 50)
     qFatal("Reload ignored the selected skin");
   skin["busy"] = "mic label";
   save();
-  if (picker.current().height != classic.size.height() ||
+  if (store.current().height != classic.size.height() ||
       list->count() != builtins.size())
     qFatal("A missing cancel control must trigger fallback");
 
@@ -416,7 +422,7 @@ int main(int argc, char **argv) {
       pageTitle->font().hintingPreference() != QFont::PreferNoHinting ||
       !navList ||
       navList->font().hintingPreference() != QFont::PreferNoHinting ||
-      SettingsDialog::quickMenuStyle(VoiceConfig(voiceDir), settings)
+      vt::quickMenuStyleSheet(VoiceConfig(voiceDir).theme(settings))
           .contains("font-family", Qt::CaseInsensitive))
     qFatal("SettingsDialog or quickMenuStyle overrode PreferNoHinting font");
   if (!unified.findChild<QPushButton *>("checkUpdateBtn") ||

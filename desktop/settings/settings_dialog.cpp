@@ -34,56 +34,6 @@ SettingsDialog::SettingsDialog(QSettings &barSettings,
   loadAll();
 }
 
-QString SettingsDialog::quickMenuStyle(const VoiceConfig &config,
-                                       const QSettings &settings) {
-  const auto mode = config.theme(settings);
-  const bool dark =
-      mode == "dark" ||
-      (mode != "light" &&
-       QApplication::palette().color(QPalette::Window).lightness() < 128);
-  const QString bg = dark ? "#161920" : "#ffffff";
-  const QString border = dark ? "#2a303d" : "#e2e6ec";
-  const QString divider = dark ? "#232834" : "#eef0f4";
-  const QString text = dark ? "#f4f4f5" : "#18181b";
-  const QString muted = dark ? "#9ca3af" : "#64748b";
-  const QString hover = dark ? "#212734" : "#f3f5f8";
-  const QString accent = dark ? "#3b82f6" : "#2563eb";
-  const QString accentSoft = dark ? "#172554" : "#eff6ff";
-  const QString readyBg = dark ? "#052e16" : "#ecfdf5";
-  const QString readyText = dark ? "#4ade80" : "#047857";
-  const QString offBg = dark ? "#242936" : "#f1f5f9";
-
-  return QStringLiteral(
-             "QFrame#quickCard{background:%1;border:1px solid "
-             "%2;border-radius:12px;}"
-             "QLabel{color:%4;background:transparent;font-size:12.5px;}"
-             "QLabel#menuTitle{font-size:13px;font-weight:600;}"
-             "QLabel[muted=\"true\"]{color:%5;font-size:11.5px;}"
-             "QLabel[section=\"true\"]{color:%5;font-size:11px;font-weight:600;"
-             "padding:2px 6px;}"
-             "QLabel[pill=\"on\"]{background:%9;color:%10;border-radius:8px;"
-             "padding:1px 7px;font-size:11px;font-weight:600;}"
-             "QLabel[pill=\"off\"]{background:%11;color:%5;border-radius:8px;"
-             "padding:1px 7px;font-size:11px;}"
-             "QFrame#divider{background:%3;max-height:1px;min-height:1px;"
-             "border:0;}"
-             "QPushButton[menuRow=\"true\"]{background:transparent;color:%4;"
-             "border:0;border-radius:8px;padding:6px "
-             "8px;text-align:left;font-size:12.5px;}"
-             "QPushButton[menuRow=\"true\"]:hover{background:%6;}"
-             "QPushButton[menuRow=\"true\"][active=\"true\"]{background:%8;"
-             "color:%7;font-weight:600;}"
-             "QPushButton#closeBtn{background:transparent;color:%5;border:0;"
-             "border-radius:6px;padding:2px 6px;font-size:13px;}"
-             "QPushButton#closeBtn:hover{background:%6;color:%4;}"
-             "QPushButton#openSettingsBtn{background:%7;color:#ffffff;border:0;"
-             "border-radius:8px;padding:7px "
-             "12px;font-size:12.5px;font-weight:600;}"
-             "QPushButton#openSettingsBtn:hover{background:%12;}")
-      .arg(bg, border, divider, text, muted, hover, accent, accentSoft, readyBg)
-      .arg(readyText, offBg, dark ? "#60a5fa" : "#1d4ed8");
-}
-
 void SettingsDialog::setRecentComparison(const RecentComparison &recent) {
   compare->setRecentComparison(recent);
 }

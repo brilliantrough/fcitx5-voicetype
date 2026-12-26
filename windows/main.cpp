@@ -1,5 +1,5 @@
 #include "win_bar.h"
-#include "ui/skin.h"
+#include "ui/ui_style.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
