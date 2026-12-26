@@ -31,7 +31,7 @@
 #include <memory>
 
 #ifndef VOICETYPE_VERSION
-#define VOICETYPE_VERSION "0.2.0"
+#define VOICETYPE_VERSION "0.2.1"
 #endif
 
 namespace vt {

@@ -1,6 +1,6 @@
 [package]
 name = "fcitx5-voicetype"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Core of the fcitx5-voicetype addon: microphone capture + 豆包 streaming ASR"
 license = "MIT"
