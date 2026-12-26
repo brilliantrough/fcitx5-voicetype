@@ -18,7 +18,7 @@
 #include <fcitx/inputcontext.h>
 #include <fcitx/instance.h>
 
-#include "core_api.h"
+#include <voicetype/core_api.h>
 
 FCITX_CONFIGURATION(
     VoiceTypeConfig,

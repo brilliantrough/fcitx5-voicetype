@@ -1,5 +1,5 @@
 // Only linked into the isolated test addon, never into the installed module.
-#include "../fcitx5/core_api.h"
+#include <voicetype/core_api.h>
 #include <cassert>
 #include <cstdlib>
 #include <fstream>
@@ -24,6 +24,8 @@ struct VtSession {
   void *user;
 };
 VtSession *vt_session_start(const VtConfig *, VtCallback send, void *user) {
+  if (std::ifstream(std::string(std::getenv("XDG_CONFIG_HOME")) + "/no-start"))
+    return nullptr;
   send(user, VT_LEVEL_BASE + 42, "");
   send(user, VT_EVENT_PARTIAL, "测试");
   return new VtSession{send, user};

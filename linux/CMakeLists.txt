@@ -1,0 +1,22 @@
+find_package(ECM 1.0 REQUIRED)
+set(CMAKE_MODULE_PATH "${ECM_MODULE_PATH}")
+find_package(Fcitx5Core REQUIRED)
+find_package(ALSA REQUIRED)
+find_package(Threads REQUIRED)
+
+add_library(voicetype MODULE fcitx5/voicetype.cpp)
+add_dependencies(voicetype voice_type_core)
+target_link_libraries(voicetype PRIVATE voicetype-build Fcitx5::Core "${RUST_CORE}"
+                      ALSA::ALSA Threads::Threads ${CMAKE_DL_LIBS} m)
+target_link_options(voicetype PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,defs)
+install(TARGETS voicetype DESTINATION "${FCITX_INSTALL_ADDONDIR}")
+install(FILES fcitx5/voicetype.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")
+
+if(VOICETYPE_BAR)
+    find_package(LayerShellQt REQUIRED)
+    target_link_libraries(voicetype-desktop PUBLIC Qt6::DBus)
+    add_executable(voicetype-bar bar/bar.cpp)
+    set_target_properties(voicetype-bar PROPERTIES AUTOMOC ON)
+    target_link_libraries(voicetype-bar PRIVATE voicetype-desktop LayerShellQt::Interface)
+    install(TARGETS voicetype-bar DESTINATION bin)
+endif()

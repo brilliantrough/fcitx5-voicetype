@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../fcitx5/core_api.h"
+#include <voicetype/core_api.h>
 #include <atomic>
 #include <chrono>
 #include <string>

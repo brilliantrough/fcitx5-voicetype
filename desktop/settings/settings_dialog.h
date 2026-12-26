@@ -3,7 +3,7 @@
 #include <QDialog>
 #include <QJsonObject>
 #include <QList>
-#include "updater.h"
+#include "updater/updater.h"
 #ifdef Q_OS_WIN
 #include "windows/win_hotkey.h"
 #endif

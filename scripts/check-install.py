@@ -29,8 +29,8 @@ class InstallTest(unittest.TestCase):
         mod.STATE = self.root
         mod.FILES = {k: self.root / k for k in mod.FILES}
         files = {'plugin': (mod.BUILD / 'libvoicetype.so').read_bytes(),
-                 'addon': (mod.ROOT / 'fcitx5/voicetype.conf').read_bytes(),
-                 'bar': (mod.BUILD / 'voicetype-bar').read_bytes(), 'unit': (mod.ROOT / mod.UNIT).read_bytes()}
+                 'addon': (mod.ROOT / 'linux/fcitx5/voicetype.conf').read_bytes(),
+                 'bar': (mod.BUILD / 'voicetype-bar').read_bytes(), 'unit': (mod.ROOT / 'linux/packaging' / mod.UNIT).read_bytes()}
         mod.build = lambda bar: {k: v for k, v in files.items() if bar or k in ('plugin', 'addon')}
         mod.sudo = lambda *cmd, **kw: None if cmd == ('-v',) else subprocess.run(cmd, check=True, **kw)
         mod.loaded = Mock(return_value=[True])

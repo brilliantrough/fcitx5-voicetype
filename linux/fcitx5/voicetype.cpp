@@ -179,6 +179,14 @@ bool VoiceType::start(InputContext *ic, bool pressed) {
   VtConfig cfg{config_.arkApiKey->c_str(), config_.speechApiKey->c_str(),
                config_.hotwords->c_str(), config_.context->c_str(), mic_};
   session_ = vt_session_start(&cfg, &VoiceType::onCoreEvent, ctx_.get());
+  if (!session_) {
+    mode_ = Mode::Idle;
+    ctx_.reset();
+    clearPanel();
+    ic_ = {};
+    changed(state());
+    return false;
+  }
   showStatus("🎙", false);
   changed(state());
   return true;

@@ -58,9 +58,9 @@ def build(bar):
             '-DVOICETYPE_BAR=' + ('ON' if bar else 'OFF'), '-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror'],
            check=True, env=env)
     sp.run(['cmake', '--build', BUILD], check=True, env=env)
-    files = {'plugin': BUILD / 'libvoicetype.so', 'addon': ROOT / 'fcitx5/voicetype.conf'}
+    files = {'plugin': BUILD / 'libvoicetype.so', 'addon': ROOT / 'linux/fcitx5/voicetype.conf'}
     if bar:
-        files.update(bar=BUILD / 'voicetype-bar', unit=ROOT / UNIT)
+        files.update(bar=BUILD / 'voicetype-bar', unit=ROOT / 'linux/packaging' / UNIT)
     return {key: path.read_bytes() for key, path in files.items()}
 
 

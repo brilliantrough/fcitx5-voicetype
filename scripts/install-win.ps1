@@ -16,6 +16,9 @@ try {
         throw 'Refusing to install fixture binary containing VT_OFFLINE_FIXTURE'
     }
 
+    if (-not $NoLaunch -and (Get-Process -Id $PID).SessionId -eq 0) {
+        throw 'Cannot launch GUI in Session 0; run install-win.ps1 from interactive Session 1 or pass -NoLaunch'
+    }
     $running = Get-Process -Name 'voicetype-win' -ErrorAction SilentlyContinue
     if ($running) {
         Write-Host "Stopping existing voicetype-win ($($running.Id -join ', '))..."
@@ -80,10 +83,6 @@ try {
     Write-Host "INSTALLED: $dstExe (SHA256=$dstHash)"
 
     if (-not $NoLaunch) {
-        $curSession = (Get-Process -Id $PID).SessionId
-        if ($curSession -eq 0) {
-            throw 'Cannot launch GUI in Session 0; run install-win.ps1 from interactive Session 1 or pass -NoLaunch'
-        }
         $proc = Start-Process -FilePath $dstExe -WorkingDirectory $InstallDir -PassThru
         Start-Sleep -Milliseconds 1200
         $live = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue

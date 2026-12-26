@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../skin.h"
+#include "ui/skin.h"
 #include "session_controller.h"
 #include <QString>
 #include <QStringList>

@@ -7,8 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ANCHOR_FILES = ('AGENTS.md', 'README.md', 'DESIGN.md', '.github/workflows/ci.yml',
-                'CMakeLists.txt', 'Cargo.toml', 'Cargo.lock', 'fcitx5/voicetype.conf',
-                'voicetype-bar.service', 'windows/voicetype.manifest', 'windows/voicetype.rc',
+                'CMakeLists.txt', 'desktop/CMakeLists.txt', 'linux/CMakeLists.txt',
+                'windows/CMakeLists.txt', 'Cargo.toml', 'Cargo.lock', 'linux/fcitx5/voicetype.conf',
+                'linux/packaging/voicetype-bar.service', 'windows/voicetype.manifest.in', 'windows/voicetype.rc',
                 'windows/voicetype.ico', 'windows/packaging/installer.iss',
                 'scripts/check', 'scripts/check-input', 'scripts/install', 'scripts/migrate.py',
                 'scripts/package-linux.sh', 'scripts/check-win.ps1', 'scripts/install-win.ps1',
@@ -16,7 +17,7 @@ ANCHOR_FILES = ('AGENTS.md', 'README.md', 'DESIGN.md', '.github/workflows/ci.yml
                 'scripts/checks/check_architecture.py', 'themes/classic.json',
                 'themes/jade.json', 'themes/mist.json')
 CPP = ('.cpp', '.cc', '.h', '.hpp', '.cxx', '.inl')
-TRACKED_RULES = {'src': ('.rs',), 'fcitx5': CPP,
+TRACKED_RULES = {'src': ('.rs',), 'linux': CPP, 'include': CPP, 'desktop': CPP, 'cmake': ('.cmake',),
                  'windows': CPP + ('.rc', '.in', '.ps1', '.iss', '.ico'),
                  'scripts': CPP + ('.py', '.ps1', '.sh'), 'themes': ('.json',)}
 

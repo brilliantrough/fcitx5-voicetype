@@ -1,5 +1,5 @@
-#include "skinpicker.h"
-#include "settingsdialog.h"
+#include "ui/skin_picker.h"
+#include "settings/settings_dialog.h"
 #include <QDir>
 #include <QPainter>
 #include <QPushButton>

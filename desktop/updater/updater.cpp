@@ -1,5 +1,5 @@
-#include "updater.h"
-#include "skin.h"
+#include "updater/updater.h"
+#include "ui/skin.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -31,7 +31,7 @@
 #include <memory>
 
 #ifndef VOICETYPE_VERSION
-#define VOICETYPE_VERSION "0.2.1"
+#error VOICETYPE_VERSION must come from the build
 #endif
 
 namespace vt {

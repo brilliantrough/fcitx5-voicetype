@@ -1,6 +1,6 @@
-#include "barposition.h"
-#include "settingsdialog.h"
-#include "skinpicker.h"
+#include "linux/bar/bar_position.h"
+#include "settings/settings_dialog.h"
+#include "ui/skin_picker.h"
 #include <LayerShellQt/Window>
 #include <QApplication>
 #include <QDBusConnection>

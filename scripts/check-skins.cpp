@@ -1,7 +1,7 @@
-#include "../barposition.h"
-#include "../settingsdialog.h"
-#include "../skinpicker.h"
-#include "../updater.h"
+#include "linux/bar/bar_position.h"
+#include "settings/settings_dialog.h"
+#include "ui/skin_picker.h"
+#include "updater/updater.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -18,8 +18,8 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #ifdef Q_OS_WIN
-#include "../windows/win_preview.h"
-#include "../windows/win_secfile.h"
+#include "windows/win_preview.h"
+#include "windows/win_secfile.h"
 #include <QProcess>
 #endif
 

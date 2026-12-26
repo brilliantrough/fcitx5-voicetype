@@ -1,5 +1,5 @@
-#include "settingsdialog.h"
-#include "skin.h"
+#include "settings/settings_dialog.h"
+#include "ui/skin.h"
 #ifdef _MSC_VER
 // The legacy WordBook widget uses local 'data' variables like QWidget::data.
 #pragma warning(push)

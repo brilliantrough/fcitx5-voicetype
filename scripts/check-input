@@ -6,7 +6,7 @@ work=$(mktemp -d /tmp/voicetype.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/config/fcitx5/conf" "$work/data/fcitx5/addon"
 # The test module must never fall back to a system libvoicetype.so.
-awk '/^Library=/ { $0 = "Library=libvtfixture" } { print }' fcitx5/voicetype.conf \
+awk '/^Library=/ { $0 = "Library=libvtfixture" } { print }' linux/fcitx5/voicetype.conf \
     > "$work/data/fcitx5/addon/voicetype.conf"
 case "$#:$*" in
     0:) core=scripts/fixture.cpp ;;
@@ -29,7 +29,7 @@ esac
 flags=$(pkg-config --cflags --libs Fcitx5Core)
 # pkg-config returns multiple compiler arguments; pathname expansion is off.
 # shellcheck disable=SC2086
-c++ -std=c++20 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden -Wl,-z,defs fcitx5/voicetype.cpp "$core" \
+c++ -std=c++20 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden -Wl,-z,defs -Iinclude linux/fcitx5/voicetype.cpp "$core" \
     $flags -Wl,-rpath,"$work" -o "$work/libvtfixture.so"
 addons=$(pkg-config --variable=libdir Fcitx5Core)/fcitx5
 ln -s "$addons/libdbus.so" "$addons/libdbusfrontend.so" "$work/"

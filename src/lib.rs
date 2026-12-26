@@ -1,4 +1,4 @@
-//! C ABI used by the fcitx5 addon (`fcitx5/voicetype.cpp`).
+//! Desktop host C ABI (`include/voicetype/core_api.h`).
 //!
 //! The host owns the microphone. Only an active session opens a socket.
 //! Finish closes that session's PCM queue; freeing it also cancels pending I/O.
@@ -128,7 +128,8 @@ pub unsafe extern "C" fn vt_mic_free(mic: *mut Mic) {
 }
 
 /// # Safety
-/// `cfg` and its microphone must be valid; `cb` must stay callable until
+/// Non-null pointers must be valid. A null config, missing mic or worker startup
+/// failure returns null without callbacks. `cb` must stay callable until
 /// `vt_session_free` returns. Copy data and post asynchronously; do not free inside `cb`.
 #[no_mangle]
 pub unsafe extern "C" fn vt_session_start(
@@ -136,7 +137,9 @@ pub unsafe extern "C" fn vt_session_start(
     cb: VtCallback,
     user: *mut c_void,
 ) -> *mut VtSession {
-    let c = &*cfg;
+    let Some(c) = cfg.as_ref().filter(|c| !c.mic.is_null()) else {
+        return std::ptr::null_mut();
+    };
     let cfg = volc::Config {
         ark_api_key: cstr(c.ark_api_key),
         speech_api_key: cstr(c.speech_api_key),
@@ -157,7 +160,7 @@ pub unsafe extern "C" fn vt_session_start(
         user: user as usize,
     })));
     let cb_worker = Arc::clone(&callback);
-    std::thread::Builder::new()
+    if std::thread::Builder::new()
         .name("voicetype".into())
         .spawn(move || {
             let emit = |kind: c_int, text: &str| {
@@ -205,7 +208,11 @@ pub unsafe extern "C" fn vt_session_start(
                 }
             }
         })
-        .expect("failed to spawn voicetype worker");
+        .is_err()
+    {
+        lease.release();
+        return std::ptr::null_mut();
+    }
     Box::into_raw(Box::new(VtSession {
         lease,
         cancel,
@@ -265,6 +272,22 @@ pub unsafe extern "C" fn vt_session_free(s: *mut VtSession) {
     s.lease.release();
     s.callback.lock().unwrap().take();
     let _ = s.cancel.send(());
+}
+
+#[test]
+fn start_rejects_missing_inputs() {
+    use std::ptr::{null, null_mut};
+    extern "C" fn callback(_: *mut c_void, _: c_int, _: *const c_char) {}
+    let cfg = VtConfig {
+        ark_api_key: null(),
+        speech_api_key: null(),
+        hotwords: null(),
+        context: null(),
+        mic: null(),
+    };
+    for input in [null(), &cfg] {
+        assert!(unsafe { vt_session_start(input, callback, null_mut()) }.is_null());
+    }
 }
 
 #[cfg(all(test, unix))]

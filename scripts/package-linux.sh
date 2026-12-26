@@ -31,7 +31,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     cmake --build build/check --target voicetype voicetype-bar
 fi
 
-for f in build/check/libvoicetype.so build/check/voicetype-bar fcitx5/voicetype.conf voicetype-bar.service scripts/install; do
+for f in build/check/libvoicetype.so build/check/voicetype-bar linux/fcitx5/voicetype.conf linux/packaging/voicetype-bar.service scripts/install; do
     if [ ! -f "$f" ]; then
         echo "Missing required release input: $f" >&2
         exit 1
@@ -45,8 +45,8 @@ mkdir -p "$STAGE" dist
 
 cp build/check/libvoicetype.so "$STAGE/libvoicetype.so"
 cp build/check/voicetype-bar "$STAGE/voicetype-bar"
-cp fcitx5/voicetype.conf "$STAGE/voicetype.conf"
-cp voicetype-bar.service "$STAGE/voicetype-bar.service"
+cp linux/fcitx5/voicetype.conf "$STAGE/voicetype.conf"
+cp linux/packaging/voicetype-bar.service "$STAGE/voicetype-bar.service"
 cp scripts/install "$STAGE/install"
 chmod 0644 "$STAGE/libvoicetype.so" "$STAGE/voicetype.conf" "$STAGE/voicetype-bar.service"
 chmod 0755 "$STAGE/voicetype-bar" "$STAGE/install"

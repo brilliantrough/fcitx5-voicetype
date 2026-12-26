@@ -92,6 +92,12 @@ with fixture as core, subprocess.Popen([
         if core:
             core(tap, f8, enter, control, commits, reports)
             raise SystemExit(0)
+        blocked = Path(os.environ['XDG_CONFIG_HOME']) / 'no-start'
+        blocked.touch()
+        if key(f8) or key(f8, True) or control() != ('idle',) or key(ord('x')):
+            raise SystemExit('failed start consumed input or left a session active')
+        key(ord('x'), True)
+        blocked.unlink()
         tap(f8)
         assert control() == ('recording',)
         assert key(enter) and key(enter, flags=1 << 31) and key(enter, True)
