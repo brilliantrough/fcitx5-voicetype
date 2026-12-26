@@ -6,21 +6,19 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt', 'Cargo.toml',
-           'Cargo.lock', 'bar.cpp', 'barposition.h', 'wordbook.h', 'settingsdialog.h',
-           'settingsdialog.cpp', 'updater.h', 'updater.cpp', 'fcitx5/voicetype.conf',
-           'skin.cpp', 'skin.h', 'skinpicker.cpp', 'skinpicker.h', 'scripts/check-skins.cpp',
-           'themes/classic.json', 'themes/jade.json', 'themes/mist.json',
-           'scripts/check', 'scripts/check-input', 'scripts/check-input.py',
-           'scripts/install', 'scripts/package-linux.sh', 'scripts/migrate.py', 'scripts/check-install.py', 'voicetype-bar.service',
-           'scripts/check_core.py', 'scripts/fixture.cpp', 'scripts/checks/check_assets.py',
-           'scripts/check_win_core.py', 'scripts/check_win_desktop.py', 'scripts/check-win.ps1',
-           'scripts/install-win.ps1', 'scripts/package-win.ps1', 'windows/check_win_session.cpp',
-           'windows/main.cpp', 'windows/voicetype.manifest', 'windows/voicetype.rc',
-           'windows/voicetype.ico', 'windows/packaging/installer.iss',
-           *(f'windows/{name}.{ext}' for name in ('session_controller', 'win_focus', 'win_hotkey',
-                                                 'win_injector', 'win_secfile', 'win_bar',
-                                                 'win_preview') for ext in ('h', 'cpp')))
+ANCHOR_FILES = ('AGENTS.md', 'README.md', 'DESIGN.md', '.github/workflows/ci.yml',
+                'CMakeLists.txt', 'Cargo.toml', 'Cargo.lock', 'fcitx5/voicetype.conf',
+                'voicetype-bar.service', 'windows/voicetype.manifest', 'windows/voicetype.rc',
+                'windows/voicetype.ico', 'windows/packaging/installer.iss',
+                'scripts/check', 'scripts/check-input', 'scripts/install', 'scripts/migrate.py',
+                'scripts/package-linux.sh', 'scripts/check-win.ps1', 'scripts/install-win.ps1',
+                'scripts/package-win.ps1', 'scripts/checks/check_assets.py',
+                'scripts/checks/check_architecture.py', 'themes/classic.json',
+                'themes/jade.json', 'themes/mist.json')
+CPP = ('.cpp', '.cc', '.h', '.hpp', '.cxx', '.inl')
+TRACKED_RULES = {'src': ('.rs',), 'fcitx5': CPP,
+                 'windows': CPP + ('.rc', '.in', '.ps1', '.iss', '.ico'),
+                 'scripts': CPP + ('.py', '.ps1', '.sh'), 'themes': ('.json',)}
 
 
 def git(root, *args):
@@ -35,11 +33,14 @@ def normalized(path):
 def check(root):
     if not (root / '.git').exists():
         raise SystemExit('缺少 .git，无法检查索引和敏感文件名')
-    required: set[str] = set(ENTRIES)
-    for folder, suffixes in [('src', {'.rs'}), ('fcitx5', {'.cpp', '.h'}),
-                             ('windows', {'.cpp', '.h', '.hpp', '.rc', '.manifest', '.ps1', '.iss', '.ico'})]:
-        required.update(p.relative_to(root).as_posix() for p in (root / folder).rglob('*')
-                        if p.suffix.casefold() in suffixes)
+    required = set(ANCHOR_FILES)
+    required.update(p.name for p in root.iterdir() if p.suffix in CPP)
+    for folder, suffixes in TRACKED_RULES.items():
+        matches = {p.relative_to(root).as_posix() for p in (root / folder).rglob('*')
+                   if p.is_file() and p.suffix.casefold() in suffixes}
+        if not matches:
+            raise SystemExit(f'缺少目录或源码：{folder}')
+        required.update(matches)
     missing = {name for name in required if not (root / name).is_file()}
     if missing:
         raise SystemExit(f'请恢复缺失的项目文件：{sorted(missing)}')
@@ -67,16 +68,14 @@ def check_temporary_index():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         git(root, 'init', '-q')
-        for name in ENTRIES:
+        for name in (*ANCHOR_FILES, *(f'{d}/sample{ext[0]}' for d, ext in TRACKED_RULES.items())):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         git(root, 'add', '-f', '.')
         check(root)
-        for name in ('windows/extra.cpp', 'windows/Config.JSON'):
-            (root / name).touch()
-            if name.endswith('.JSON'):
-                git(root, 'add', '-f', name)
+
+        def reject(name):
             try:
                 check(root)
             except SystemExit as error:
@@ -84,7 +83,24 @@ def check_temporary_index():
                     raise
             else:
                 raise SystemExit(f'资产检查未拦截：{name}')
+
+        for name in ('Cargo.lock', 'src/sample.rs'):
             (root / name).unlink()
+            reject(name.split('/')[0])
+            (root / name).touch()
+        name = 'windows/extra.cpp'
+        (root / name).touch()
+        reject(name)
+        git(root, 'add', '-N', name)
+        reject(name)
+        git(root, 'add', name)
+        check(root)
+        for name in ('windows/Config.JSON', 'conf/voicetype.conf'):
+            (root / name).parent.mkdir(exist_ok=True)
+            (root / name).touch()
+            git(root, 'add', '-f', name)
+            reject(name)
+            git(root, 'rm', '-qf', name)
 
 
 if __name__ == '__main__':

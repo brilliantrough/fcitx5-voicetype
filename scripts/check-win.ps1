@@ -25,6 +25,7 @@ try {
     }
     $prefix = "-DCMAKE_PREFIX_PATH=$QtPrefix"
     Run python @('-I', 'scripts/checks/check_assets.py', '--self-test')
+    Run python @('-I', 'scripts/checks/check_architecture.py', '--self-test')
     Run cargo @('fmt', '--all', '--', '--check')
     Run cargo @('clippy', '--locked', '--all-targets', '--', '-D', 'warnings')
     Run cargo @('test', '--locked')

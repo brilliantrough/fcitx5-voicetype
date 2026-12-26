@@ -8,7 +8,8 @@ export CARGO_BUILD_TARGET
 export CARGO_NET_OFFLINE=true
 
 printf '%s\n' '== Source and static checks =='
-python3 -I scripts/checks/check_assets.py
+python3 -I scripts/checks/check_assets.py --self-test
+python3 -I scripts/checks/check_architecture.py --self-test
 shellcheck scripts/check scripts/check-input scripts/package-linux.sh
 if command -v pyflakes3 >/dev/null; then
     pyflakes3 scripts scripts/install
