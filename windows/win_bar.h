@@ -2,6 +2,7 @@
 
 #include "settings/settings_dialog.h"
 #include "ui/skin_picker.h"
+#include "win_hotkey.h"
 #include "win_injector.h"
 #include "win_preview.h"
 #include <QElapsedTimer>

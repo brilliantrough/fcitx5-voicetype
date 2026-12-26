@@ -1,0 +1,89 @@
+#include "config/secure_io.h"
+#include "config/voice_config.h"
+#include <QDir>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QScopeGuard>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+std::optional<QByteArray> readRegularFile(const QString &path, bool &exists) {
+  QFile file(path);
+  const QFileInfo info(file);
+  if (info.isSymLink()) {
+    exists = true;
+    return std::nullopt;
+  }
+  if (!info.exists()) {
+    exists = false;
+    return QByteArray{};
+  }
+  exists = true;
+  if (!info.isFile() || !file.open(QIODevice::ReadOnly))
+    return std::nullopt;
+  const auto bytes = file.readAll();
+  if (file.error() != QFile::NoError)
+    return std::nullopt;
+  return bytes;
+}
+
+bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
+                        QString &error) {
+  const QFileInfo info(path);
+  if (info.isSymLink()) {
+    error = QString("拒绝写入符号链接：%1").arg(info.fileName());
+    return false;
+  }
+  if (!QDir().mkpath(info.absolutePath())) {
+    error = QString("无法创建目录：%1").arg(info.absolutePath());
+    return false;
+  }
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly) ||
+      !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+      file.write(data) != data.size() || !file.commit()) {
+    error = QString("无法写入 %1，请检查目录和权限").arg(info.fileName());
+    return false;
+  }
+  return true;
+}
+
+QJsonObject readConfigFile(const QString &path, QString &error) {
+  error.clear();
+  const auto name = QFile::encodeName(path);
+  const auto parent = QFile::encodeName(QFileInfo(path).absolutePath());
+  struct stat st{};
+  error = "无法安全读取配置，请检查目录、符号链接及文件权限 (0600)";
+  if (::lstat(parent.constData(), &st) != 0) {
+    if (errno == ENOENT)
+      error.clear();
+    return {};
+  }
+  if (!S_ISDIR(st.st_mode))
+    return {};
+  const int fd =
+      ::open(name.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) {
+    if (errno == ENOENT)
+      error.clear();
+    return {};
+  }
+  const auto cleanup = qScopeGuard([fd] { ::close(fd); });
+  QFile file;
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+      (st.st_mode & 0777) != 0600 || st.st_uid != ::geteuid() ||
+      !file.open(fd, QIODevice::ReadOnly))
+    return {};
+  const auto data = file.readAll();
+  if (file.error() != QFile::NoError)
+    return {};
+  error.clear();
+  return parseConfig(data, error);
+}
+
+bool writeConfigFile(const QString &path, const QJsonObject &doc,
+                     QString &error) {
+  const auto data = QJsonDocument(doc).toJson();
+  return writeOwnerOnlyFile(path, data, error);
+}

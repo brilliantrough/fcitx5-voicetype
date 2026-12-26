@@ -1,11 +1,16 @@
-add_library(voicetype-win-backend STATIC session_controller.cpp win_secfile.cpp
+add_library(voicetype-win-secfile STATIC win_secfile.cpp)
+target_link_libraries(voicetype-win-secfile PRIVATE advapi32 ole32)
+target_include_directories(voicetype-win-secfile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+add_library(voicetype-win-backend STATIC session_controller.cpp
             win_hotkey.cpp win_focus.cpp win_injector.cpp)
 add_dependencies(voicetype-win-backend voice_type_core)
-target_link_libraries(voicetype-win-backend PUBLIC voicetype-build PRIVATE "${RUST_CORE}"
+target_link_libraries(voicetype-win-backend PUBLIC voicetype-build voicetype-win-secfile PRIVATE "${RUST_CORE}"
     ws2_32 bcrypt advapi32 userenv ntdll secur32 crypt32 ncrypt iphlpapi ole32
     oleaut32 propsys winmm user32 gdi32 shell32 uiautomationcore uuid runtimeobject
     synchronization)
-target_link_libraries(voicetype-desktop PUBLIC voicetype-win-backend dwmapi)
+target_sources(voicetype-desktop PRIVATE platform/secure_io_win.cpp platform/settings_platform_win.cpp win_hotkey_parse.cpp)
+target_link_libraries(voicetype-desktop PUBLIC voicetype-win-secfile dwmapi ole32 propsys uuid)
+target_link_libraries(check-skins PRIVATE voicetype-win-backend)
 add_library(voicetype-win-preview STATIC win_preview.cpp)
 target_link_libraries(voicetype-win-preview PRIVATE Qt6::Widgets voicetype-build shcore)
 target_include_directories(voicetype-win-preview PRIVATE "${CMAKE_SOURCE_DIR}/desktop")
@@ -22,7 +27,7 @@ endif()
 set(manifest "${CMAKE_CURRENT_BINARY_DIR}/voicetype.manifest")
 configure_file(voicetype.manifest.in "${manifest}" @ONLY)
 add_executable(${VT_APP} WIN32 main.cpp win_bar.cpp voicetype.rc "${manifest}")
-target_link_libraries(${VT_APP} PRIVATE voicetype-desktop voicetype-win-preview shcore)
+target_link_libraries(${VT_APP} PRIVATE voicetype-win-backend voicetype-desktop voicetype-win-preview shcore)
 if(VOICETYPE_FIXTURE)
     target_link_options(${VT_APP} PRIVATE /EXPORT:VT_OFFLINE_FIXTURE,DATA)
 endif()

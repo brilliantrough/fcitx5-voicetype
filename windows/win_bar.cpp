@@ -1,3 +1,4 @@
+#include "config/quick_ops.h"
 #include "win_bar.h"
 #include <QApplication>
 #include <QFrame>
@@ -119,7 +120,7 @@ void WinBar::reload() {
   const VoiceConfig config(dir_);
   const auto general = config.root["general"].toObject();
   const auto hotkeyText = general["hotkey"].toString("F8").trimmed();
-  const auto key = VoiceConfig::hotkey(hotkeyText);
+  const auto key = vt::parseHotkey(hotkeyText.toStdString());
   const auto mode = general["injection_mode"].toString("unicode");
   const auto previewPos =
       config.root["ui"].toObject()["preview_position"].toString("bar");
@@ -186,10 +187,10 @@ void WinBar::restorePosition() {
 void WinBar::refresh() {
   if (controller_.mode() == HookMode::Idle)
     view_.mode = ready_ ? "idle" : "offline";
-  view_.polish = SettingsDialog::readPolishEnabled(dir_).value_or(false);
+  view_.polish = vt::readPolishEnabled(dir_).value_or(false);
   view_.profileLabel = view_.polish ? "未配置" : "原文";
   if (view_.polish)
-    for (const auto &profile : SettingsDialog::readQuickProfiles(dir_))
+    for (const auto &profile : vt::readQuickProfiles(dir_))
       if (profile.active)
         view_.profileLabel = QString(profile.name).remove("（默认）");
   row_ = picker_.current().layout(view_);
@@ -326,7 +327,7 @@ void WinBar::selectProfile(const QuickProfileItem &profile) {
   if (!profile.configured)
     return openSettings(SettingsDialog::PolishPage);
   QString problem;
-  if (!SettingsDialog::switchActivePolishProfile(dir_, profile.id, problem))
+  if (!vt::switchActivePolishProfile(dir_, profile.id, problem))
     return showFailure(problem);
   refresh();
 }
@@ -345,13 +346,13 @@ void WinBar::selectPreviewPosition(const QString &mode) {
 
 void WinBar::togglePolish() {
   if (!view_.polish) {
-    const auto profiles = SettingsDialog::readQuickProfiles(dir_);
+    const auto profiles = vt::readQuickProfiles(dir_);
     if (std::none_of(profiles.begin(), profiles.end(),
                      [](const auto &p) { return p.active && p.configured; }))
       return openSettings(SettingsDialog::PolishPage);
   }
   QString problem;
-  if (!SettingsDialog::togglePolishEnabled(dir_, !view_.polish, problem))
+  if (!vt::togglePolishEnabled(dir_, !view_.polish, problem))
     return showFailure(problem);
   refresh();
 }
@@ -368,7 +369,7 @@ void WinBar::populateTray() {
   polish->setCheckable(true);
   polish->setChecked(view_.polish);
   auto *profiles = trayMenu_.addMenu("切换润色实例");
-  for (const auto &p : SettingsDialog::readQuickProfiles(dir_)) {
+  for (const auto &p : vt::readQuickProfiles(dir_)) {
     auto *action =
         profiles->addAction(p.name, this, [this, p] { selectProfile(p); });
     action->setCheckable(true);
@@ -443,19 +444,19 @@ void WinBar::toggleMenu() {
   body->addLayout(header);
   add(view_.polish ? "AI 文本润色 · 已开启" : "AI 文本润色 · 已关闭",
       [this] { togglePolish(); });
-  const auto book = SettingsDialog::readWordBookEnabled(dir_);
+  const auto book = vt::readWordBookEnabled(dir_);
   add(!book ? "错词本配置异常"
             : (*book ? "本地错词本 · 已开启" : "本地错词本 · 已关闭"),
       [this, book] {
         QString problem;
-        if (!SettingsDialog::toggleWordBookEnabled(dir_, !book.value_or(false),
+        if (!vt::toggleWordBookEnabled(dir_, !book.value_or(false),
                                                    problem))
           showFailure(problem);
       });
   auto *section = new QLabel("润色模型实例");
   section->setProperty("section", true);
   body->addWidget(section);
-  for (const auto &p : SettingsDialog::readQuickProfiles(dir_)) {
+  for (const auto &p : vt::readQuickProfiles(dir_)) {
     const auto label = p.name + " · " + (p.configured ? p.model : "未配置");
     add(fontMetrics().elidedText(label, Qt::ElideRight, 236), [this, p] {
       selectProfile(p);

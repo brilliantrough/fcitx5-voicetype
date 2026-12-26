@@ -1,41 +1,19 @@
-#include "settings/settings_dialog.h"
+#include "settings_dialog.h"
+#include "config/secure_io.h"
+#include "platform_hooks.h"
 #include "ui/skin.h"
-#ifdef _MSC_VER
-// The legacy WordBook widget uses local 'data' variables like QWidget::data.
-#pragma warning(push)
-#pragma warning(disable : 4458)
-#endif
-#include "wordbook.h"
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
+#include <QMouseEvent>
 
 #include <QAbstractButton>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFileDialog>
-#include <QMessageBox>
-#include <QScopeGuard>
-#ifndef Q_OS_WIN
-#include <QDBusConnection>
-#include <QDBusMessage>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#else
-#include "windows/win_secfile.h"
-#include <mmdeviceapi.h>
-#include <wrl/client.h>
-
-// Requires DEFINE_PROPERTYKEY from mmdeviceapi.h via propsys.h.
-#include <functiondiscoverykeys_devpkey.h>
-#endif
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
@@ -48,6 +26,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
@@ -67,25 +46,12 @@
 
 namespace {
 
-constexpr auto kDefaultArkUrl =
-    "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
-constexpr auto kDefaultOpenAiUrl = "https://api.openai.com/v1/chat/completions";
-constexpr auto kDefaultAnthropicUrl = "https://api.anthropic.com/v1/messages";
 constexpr auto kDefaultVolcPlanUrl =
     "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async";
 constexpr auto kDefaultVolcSpeechUrl =
     "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
 constexpr auto kDefaultVolcResV2 = "volc.seedasr.sauc.duration";
 constexpr auto kDefaultVolcResV1 = "volc.bigasr.sauc.duration";
-
-#ifndef Q_OS_WIN
-QString sanitizeSingleLine(QString s) {
-  s.replace('\r', ' ');
-  s.replace('\n', ' ');
-  return s.trimmed();
-}
-
-#endif
 
 QIcon makeNavIcon(int index, const QColor &color) {
   QPixmap pm(36, 36);
@@ -236,10 +202,6 @@ QWidget *wrapScrollPage(QWidget *content) {
 
 } // namespace
 
-#ifdef Q_OS_WIN
-static QStringList captureDevices();
-#endif
-
 SettingsDialog::SettingsDialog(QSettings &barSettings,
                                const QString &voiceConfigDir,
                                const QString &fcitxConfigPath,
@@ -311,35 +273,32 @@ QString SettingsDialog::quickMenuStyle(const VoiceConfig &config,
       .arg(readyText, offBg, dark ? "#60a5fa" : "#1d4ed8");
 }
 
-RecentComparison RecentComparison::fromDelivery(const QString &raw,
-                                                const QString &text,
-                                                const QString &reason,
-                                                quint64 ms) {
-  RecentComparison recent;
-  static const QHash<QString, QString> labels{
-      {"edited", "润色完成"},     {"unchanged", "原文无需修改"},
-      {"skipped", "跳过润色"},    {"raw", "原文模式"},
-      {"draft", "仅收到草稿"},    {"timeout", "润色超时"},
-      {"rejected", "未通过检查"}, {"config", "配置异常"},
-      {"api", "接口异常"}};
-  recent.raw = raw;
-  recent.committed = text;
-  const bool corrected = reason.startsWith("corrected:");
-  const auto result = reason.section(':', -1);
-  recent.summary = labels.value(result, "已用原文");
-  if (corrected) {
-    recent.summary = result == "raw" || result == "unchanged"
-                         ? "错词已纠正"
-                         : "已纠错 · " + recent.summary;
+// Paint a range without making the transcript a primary clipboard selection.
+class Transcript : public QPlainTextEdit {
+  int anchor = 0;
+
+  void mousePressEvent(QMouseEvent *e) override {
+    if (e->button() != Qt::LeftButton)
+      return;
+    anchor = cursorForPosition(e->pos()).position();
+    setExtraSelections({});
   }
-  if (result != "raw" && result != "draft") {
-    if (!corrected && result != "edited" && result != "unchanged")
-      recent.summary += " · 已用原文";
-    recent.summary +=
-        QString(" · %1 秒").arg(static_cast<double>(ms) / 1000.0, 0, 'f', 2);
+  void mouseMoveEvent(QMouseEvent *e) override {
+    if (!(e->buttons() & Qt::LeftButton))
+      return;
+    QTextEdit::ExtraSelection range;
+    range.cursor = cursorForPosition(e->pos());
+    range.cursor.setPosition(anchor, QTextCursor::KeepAnchor);
+    range.format.setBackground(palette().highlight());
+    range.format.setForeground(palette().highlightedText());
+    setExtraSelections({range});
   }
-  return recent;
-}
+
+public:
+  QString picked() const {
+    return extraSelections().value(0).cursor.selectedText().trimmed();
+  }
+};
 
 void SettingsDialog::setRecentComparison(const RecentComparison &recent) {
   recentCompare = recent;
@@ -356,32 +315,6 @@ void SettingsDialog::setRecentComparison(const RecentComparison &recent) {
   if (compareClearBtn)
     compareClearBtn->setEnabled(!recentCompare.raw.isEmpty() ||
                                 !recentCompare.committed.isEmpty());
-}
-
-QString SettingsDialog::normalizePolishEndpoint(const QString &protocol,
-                                                const QString &baseUrl) {
-  QString raw = baseUrl.trimmed();
-  if (raw.isEmpty()) {
-    if (protocol == "openai_chat")
-      return QString::fromLatin1(kDefaultOpenAiUrl);
-    if (protocol == "anthropic_messages")
-      return QString::fromLatin1(kDefaultAnthropicUrl);
-    return QString::fromLatin1(kDefaultArkUrl);
-  }
-  if (raw.contains('?'))
-    return raw;
-  while (raw.endsWith('/'))
-    raw.chop(1);
-  if (protocol == "anthropic_messages") {
-    if (raw.endsWith("/messages"))
-      return raw;
-    if (raw.endsWith("/v1"))
-      return raw + "/messages";
-    return raw + "/v1/messages";
-  }
-  if (raw.endsWith("/chat/completions"))
-    return raw;
-  return raw + "/chat/completions";
 }
 
 void SettingsDialog::buildUi() {
@@ -648,7 +581,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
   keyError->setProperty("badgeKind", "planned");
   connect(hotkeyEdit, &QLineEdit::textChanged, this,
           [keyError](const QString &text) {
-            keyError->setVisible(!VoiceConfig::hotkey(text));
+            keyError->setVisible(!validHotkey(text));
           });
 #else
   hotkeyEdit->setPlaceholderText("例如：F8 或 Alt_R（多个键用逗号分隔）");
@@ -682,7 +615,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
   audioDevices->setEditable(true);
   audioDevices->setInsertPolicy(QComboBox::NoInsert);
   audioDevices->addItem("系统默认设备");
-  audioDevices->addItems(captureDevices());
+  audioDevices->addItems(captureAudioDevices());
   form->addRow("音频输入设备", audioDevices);
   preRoll = new QCheckBox("常驻预录 500 ms（蓝牙耳机建议关闭）");
   preRoll->setObjectName("audioPreRoll");
@@ -787,16 +720,15 @@ QWidget *SettingsDialog::buildGeneralPage() {
 #endif
   layout->addWidget(transfer);
 
-  auto *updateCard = makeCard(
-      "版本与更新",
-      QStringLiteral("当前版本 v%1 · 从 GitHub Release 检查新版本")
-          .arg(vt::UpdateManager::currentVersion()));
+  auto *updateCard =
+      makeCard("版本与更新",
+               QStringLiteral("当前版本 v%1 · 从 GitHub Release 检查新版本")
+                   .arg(vt::UpdateManager::currentVersion()));
   auto *autoCheck = new QCheckBox("启动时自动静默检查 GitHub 新版本");
   autoCheck->setObjectName("autoCheckUpdates");
   autoCheck->setChecked(settings.value("updates/autoCheck", true).toBool());
-  connect(autoCheck, &QCheckBox::toggled, this, [this](bool on) {
-    settings.setValue("updates/autoCheck", on);
-  });
+  connect(autoCheck, &QCheckBox::toggled, this,
+          [this](bool on) { settings.setValue("updates/autoCheck", on); });
   updateCard->layout()->addWidget(autoCheck);
 
   auto *updateStatus = new QLabel("点击检查是否有可用更新");
@@ -826,14 +758,14 @@ QWidget *SettingsDialog::buildGeneralPage() {
   connect(openReleasesBtn, &QPushButton::clicked, this, [] {
     QDesktopServices::openUrl(QUrl(vt::UpdateManager::releasesPageUrl()));
   });
-  connect(&updater, &vt::UpdateManager::updateAvailable, this,
-          [this, checkUpdateBtn, updateStatus](const vt::ReleaseInfo &info,
-                                               bool) {
-            checkUpdateBtn->setEnabled(true);
-            updateStatus->setText(
-                QStringLiteral("发现新版本 v%1").arg(info.version));
-            updater.showUpdateDialog(info, this);
-          });
+  connect(
+      &updater, &vt::UpdateManager::updateAvailable, this,
+      [this, checkUpdateBtn, updateStatus](const vt::ReleaseInfo &info, bool) {
+        checkUpdateBtn->setEnabled(true);
+        updateStatus->setText(
+            QStringLiteral("发现新版本 v%1").arg(info.version));
+        updater.showUpdateDialog(info, this);
+      });
   connect(&updater, &vt::UpdateManager::upToDate, this,
           [checkUpdateBtn, updateStatus](const QString &ver, bool) {
             checkUpdateBtn->setEnabled(true);
@@ -1692,323 +1624,6 @@ void SettingsDialog::selectPage(Page page, const QString &pickedWrongWord) {
   }
 }
 
-std::optional<QByteArray> SettingsDialog::readRegularFile(const QString &path,
-                                                          bool &exists) const {
-  QFile file(path);
-  const QFileInfo info(file);
-  if (info.isSymLink()) {
-    exists = true;
-    return std::nullopt;
-  }
-  if (!info.exists()) {
-    exists = false;
-    return QByteArray{};
-  }
-  exists = true;
-  if (!info.isFile() || !file.open(QIODevice::ReadOnly))
-    return std::nullopt;
-  const auto bytes = file.readAll();
-  if (file.error() != QFile::NoError)
-    return std::nullopt;
-  return bytes;
-}
-
-static bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
-                               QString &error) {
-  const QFileInfo info(path);
-  if (info.isSymLink()) {
-    error = QString("拒绝写入符号链接：%1").arg(info.fileName());
-    return false;
-  }
-  if (!QDir().mkpath(info.absolutePath())) {
-    error = QString("无法创建目录：%1").arg(info.absolutePath());
-    return false;
-  }
-  QSaveFile file(path);
-  if (!file.open(QIODevice::WriteOnly) ||
-      !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
-      file.write(data) != data.size() || !file.commit()) {
-    error = QString("无法写入 %1，请检查目录和权限").arg(info.fileName());
-    return false;
-  }
-  return true;
-}
-
-bool SettingsDialog::writeSecureFile(const QString &path,
-                                     const QByteArray &bytes,
-                                     QString &error) const {
-  return writeOwnerOnlyFile(path, bytes, error);
-}
-
-#ifdef Q_OS_WIN
-std::optional<vt::Hotkey> VoiceConfig::hotkey(QString text) {
-  static const QHash<QString, unsigned> mods{{"CTRL", MOD_CONTROL},
-                                             {"ALT", MOD_ALT},
-                                             {"SHIFT", MOD_SHIFT},
-                                             {"WIN", MOD_WIN}};
-  static const QHash<QString, unsigned> keys{
-      {"SPACE", VK_SPACE},     {"TAB", VK_TAB},          {"ENTER", VK_RETURN},
-      {"INSERT", VK_INSERT},   {"HOME", VK_HOME},        {"END", VK_END},
-      {"PAUSE", VK_PAUSE},     {"CAPSLOCK", VK_CAPITAL}, {"CTRL", VK_CONTROL},
-      {"CTRL_L", VK_LCONTROL}, {"CTRL_R", VK_RCONTROL},  {"ALT", VK_MENU},
-      {"ALT_L", VK_LMENU},     {"ALT_R", VK_RMENU},      {"SHIFT", VK_SHIFT},
-      {"SHIFT_L", VK_LSHIFT},  {"SHIFT_R", VK_RSHIFT},   {"SUPER_L", VK_LWIN},
-      {"SUPER_R", VK_RWIN}};
-  auto parts = text.toUpper().split('+');
-  const QString key = parts.takeLast().trimmed();
-  unsigned mask = 0;
-  for (const auto &part : parts) {
-    const auto flag = mods.value(part.trimmed());
-    if (!flag || (mask & flag))
-      return {};
-    mask |= flag;
-  }
-  unsigned vk = keys.value(key);
-  if (key.size() == 1 &&
-      ((key >= "A" && key <= "Z") || (key >= "0" && key <= "9")))
-    vk = key.front().unicode();
-  else if (key.startsWith('F')) {
-    const auto number = key.mid(1).toUInt();
-    if (number && number <= 24 && key == "F" + QString::number(number))
-      vk = VK_F1 + number - 1;
-  }
-  if (!vk || (mask & mods.value(key.section('_', 0, 0))) ||
-      ((mask & MOD_WIN) && key.startsWith("SUPER_")))
-    return {};
-  return vt::Hotkey{vk, mask};
-}
-
-static QStringList captureDevices() {
-  using Microsoft::WRL::ComPtr;
-  QStringList names;
-  const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  if (FAILED(init) && init != RPC_E_CHANGED_MODE)
-    return names;
-  const auto cleanup = qScopeGuard([init] {
-    if (SUCCEEDED(init))
-      CoUninitialize();
-  });
-  ComPtr<IMMDeviceEnumerator> enumerator;
-  ComPtr<IMMDeviceCollection> devices;
-  UINT count = 0;
-  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                              IID_PPV_ARGS(enumerator.GetAddressOf()))) ||
-      FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE,
-                                            devices.GetAddressOf())) ||
-      FAILED(devices->GetCount(&count)))
-    return names;
-  for (UINT i = 0; i < count; ++i) {
-    ComPtr<IMMDevice> device;
-    ComPtr<IPropertyStore> props;
-    PROPVARIANT value{};
-    if (SUCCEEDED(devices->Item(i, device.GetAddressOf())) &&
-        SUCCEEDED(device->OpenPropertyStore(STGM_READ, props.GetAddressOf())) &&
-        SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &value)) &&
-        value.vt == VT_LPWSTR && value.pwszVal)
-      names.append(QString::fromWCharArray(value.pwszVal));
-    PropVariantClear(&value);
-  }
-  return names;
-}
-#endif
-
-// Mirror Source::parse in src/config.rs. Missing flags never enable uploads.
-static bool validConfig(const QJsonObject &doc) {
-  auto fields = [](const QJsonObject &obj, QJsonValue::Type type,
-                   std::initializer_list<const char *> keys) {
-    for (auto key : keys) {
-      const auto v = obj.value(key);
-      if (!v.isUndefined() &&
-          (v.type() != type ||
-           (type == QJsonValue::Double && v.toInteger(-1) < 0)))
-        return false;
-    }
-    return true;
-  };
-  using V = QJsonValue;
-  const auto g = doc["general"].toObject(), a = doc["asr"].toObject();
-  const auto p = doc["polish"].toObject(), b = doc["corrections"].toObject();
-  if (doc["schema_version"].toInt() != 1 ||
-      !fields(doc, V::Object,
-              {"general", "asr", "polish", "corrections", "ui"}) ||
-      !fields(doc["ui"].toObject(), V::String,
-              {"skin", "settings_theme", "preview_position"}) ||
-      !fields(g, V::String,
-              {"hotkey", "audio_device", "injection_mode", "context"}) ||
-      !fields(g, V::Bool, {"audio_pre_roll"}) ||
-      !fields(g, V::Array, {"hotwords"}) ||
-      !fields(a, V::String, {"provider"}) ||
-      !fields(a, V::Object,
-              {"volcengine", "openai_realtime", "iflytek", "local_onnx"}) ||
-      !fields(a["volcengine"].toObject(), V::String,
-              {"ark_api_key", "speech_api_key", "plan_url", "speech_url",
-               "resource_v2", "resource_v1"}) ||
-      !fields(a["openai_realtime"].toObject(), V::String,
-              {"endpoint", "api_key", "model", "language"}) ||
-      !fields(a["iflytek"].toObject(), V::String,
-              {"endpoint", "app_id", "api_key", "api_secret", "language"}) ||
-      !fields(a["local_onnx"].toObject(), V::String,
-              {"model_dir", "architecture", "device"}) ||
-      !fields(a["local_onnx"].toObject(), V::Double, {"threads"}) ||
-      !fields(p, V::Bool, {"enabled"}) ||
-      !fields(p, V::String, {"active_profile"}) ||
-      !fields(p, V::Array, {"profiles"}) || !fields(b, V::Bool, {"enabled"}) ||
-      !fields(b, V::Object, {"words"}))
-    return false;
-  for (const auto &word : g["hotwords"].toArray())
-    if (!word.isString())
-      return false;
-  for (const auto &word : b["words"].toObject())
-    if (!word.isString())
-      return false;
-  for (const auto &profile : p["profiles"].toArray()) {
-    const auto obj = profile.toObject();
-    if (!profile.isObject() ||
-        !fields(obj, V::String,
-                {"id", "name", "protocol", "base_url", "api_key", "model",
-                 "thinking", "reasoning_effort", "system_prompt"}) ||
-        !fields(obj, V::Double,
-                {"thinking_budget", "max_tokens", "timeout_base_sec",
-                 "timeout_max_sec"}))
-      return false;
-  }
-  return true;
-}
-
-static QJsonObject readConfigFile(const QString &path, QString &error) {
-  error.clear();
-#ifdef Q_OS_WIN
-  const auto file = QDir::toNativeSeparators(path).toStdWString();
-  std::string bytes, reason;
-  if (!vt::readPrivateFile(file, bytes, reason)) {
-    if (!vt::hasReparsePoint(file) &&
-        GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES &&
-        (GetLastError() == ERROR_FILE_NOT_FOUND ||
-         GetLastError() == ERROR_PATH_NOT_FOUND))
-      return {};
-    error = QString::fromStdString(reason);
-    return {};
-  }
-  const auto data = QByteArray::fromStdString(bytes);
-#else
-  const auto name = QFile::encodeName(path);
-  const auto parent = QFile::encodeName(QFileInfo(path).absolutePath());
-  struct stat st{};
-  error = "无法安全读取配置，请检查目录、符号链接及文件权限 (0600)";
-  if (::lstat(parent.constData(), &st) != 0) {
-    if (errno == ENOENT)
-      error.clear();
-    return {};
-  }
-  if (!S_ISDIR(st.st_mode))
-    return {};
-  const int fd =
-      ::open(name.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-  if (fd < 0) {
-    if (errno == ENOENT)
-      error.clear();
-    return {};
-  }
-  const auto cleanup = qScopeGuard([fd] { ::close(fd); });
-  QFile file;
-  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-      (st.st_mode & 0777) != 0600 || st.st_uid != ::geteuid() ||
-      !file.open(fd, QIODevice::ReadOnly))
-    return {};
-  const auto data = file.readAll();
-  if (file.error() != QFile::NoError)
-    return {};
-  error.clear();
-#endif
-  const auto doc = QJsonDocument::fromJson(data).object();
-  if (!validConfig(doc)) {
-    error = "config.json 已损坏或版本不受支持，拒绝覆盖";
-    return {};
-  }
-  return doc;
-}
-
-VoiceConfig::VoiceConfig(const QString &dir)
-    : path(QDir(dir).filePath("config.json")),
-      root(readConfigFile(path, error)) {}
-
-bool VoiceConfig::unified() const {
-#ifdef Q_OS_WIN
-  return true;
-#else
-  return !root.isEmpty() || !error.isEmpty();
-#endif
-}
-
-static bool writeConfigFile(const QString &path, const QJsonObject &doc,
-                            QString &error) {
-  const auto data = QJsonDocument(doc).toJson();
-#ifdef Q_OS_WIN
-  std::string reason;
-  if (!vt::writePrivateFileAtomic(QDir::toNativeSeparators(path).toStdWString(),
-                                  data.toStdString(), reason)) {
-    error = QString::fromStdString(reason);
-    return false;
-  }
-  return true;
-#else
-  return writeOwnerOnlyFile(path, data, error);
-#endif
-}
-
-bool VoiceConfig::save(const QJsonObject &next, QString &failure) {
-  failure = error;
-  if (!failure.isEmpty())
-    return false;
-  const auto current = readConfigFile(path, failure);
-  if (!failure.isEmpty())
-    return false;
-  if (root != current || !validConfig(next)) {
-    failure = "配置已更改或格式无效，请重新打开设置";
-    return false;
-  }
-  if (!writeConfigFile(path, next, failure))
-    return false;
-  root = next;
-  return true;
-}
-
-QString VoiceConfig::skin(const QSettings &settings) const {
-  if (!unified())
-    return settings.value("skin").toString();
-  const auto id = root["ui"].toObject()["skin"].toString("classic");
-  return id.contains('/') ? id : "builtin/" + id + ".json";
-}
-
-QString VoiceConfig::theme(const QSettings &settings) const {
-  return unified() ? root["ui"].toObject()["settings_theme"].toString("auto")
-                   : settings.value("settingsTheme", "auto").toString();
-}
-
-#ifdef Q_OS_WIN
-bool VoiceConfig::validPreviewPosition(const QString &mode) {
-  return mode == "bar" || mode == "bottom" || mode == "caret" || mode == "off";
-}
-#endif
-
-static QString skinName(const QString &id) {
-  return id.startsWith("builtin/") ? QFileInfo(id).completeBaseName() : id;
-}
-
-bool VoiceConfig::setUi(QSettings &settings, const QString &key,
-                        const QString &value, QString &failure) {
-  if (!unified()) {
-    settings.setValue(key == "skin" ? "skin" : "settingsTheme", value);
-    return true;
-  }
-  auto next = root;
-  next["schema_version"] = 1;
-  auto ui = next["ui"].toObject();
-  ui[key] = key == "skin" ? skinName(value) : value;
-  next["ui"] = ui;
-  return save(next, failure);
-}
-
 void SettingsDialog::loadAll() {
   if (!source.error.isEmpty()) {
     setFeedback(source.error, "error");
@@ -2034,9 +1649,11 @@ void SettingsDialog::loadAll() {
     preRoll->setChecked(general["audio_pre_roll"].toBool());
     injectionMode->setCurrentIndex(
         injectionMode->findData(general["injection_mode"].toString("unicode")));
-    const int previewIdx = previewPosition->findData(
-        source.root.value("ui").toObject().value("preview_position").toString(
-            "bar"));
+    const int previewIdx =
+        previewPosition->findData(source.root.value("ui")
+                                      .toObject()
+                                      .value("preview_position")
+                                      .toString("bar"));
     previewPosition->setCurrentIndex(previewIdx >= 0 ? previewIdx : 0);
 #endif
   }
@@ -2049,66 +1666,21 @@ void SettingsDialog::loadAll() {
 
 #ifndef Q_OS_WIN
 void SettingsDialog::loadFcitxIni() {
-  loadedIni.clear();
-  iniReadable = true;
-  bool exists = false;
-  const auto raw = readRegularFile(fcitxPath, exists);
-  if (!raw) {
-    iniReadable = false;
+  FcitxValues values;
+  iniReadable = ::loadFcitxIni(fcitxPath, loadedIni, values, source.unified());
+  if (!iniReadable) {
     setFeedback("无法读取 Fcitx5 配置文件（符号链接或权限不足）", "error");
     return;
   }
-  IniSection current;
-  const auto lines = QString::fromUtf8(*raw).split('\n');
-  for (const auto &rawLine : lines) {
-    const QString line = rawLine.trimmed();
-    if (line.isEmpty() || line.startsWith('#'))
-      continue;
-    if (line.startsWith('[') && line.endsWith(']')) {
-      if (!current.name.isEmpty() || !current.entries.isEmpty())
-        loadedIni.append(current);
-      current = IniSection{line.mid(1, line.size() - 2), {}};
-      continue;
-    }
-    const int eq = line.indexOf('=');
-    if (eq > 0)
-      current.entries.append(
-          {line.left(eq).trimmed(), line.mid(eq + 1).trimmed()});
+  hotkeyEdit->setText(values.hotkey);
+  audioDeviceEdit->setText(values.audioDevice);
+  if (!source.unified()) {
+    hotwordsEdit->setPlainText(values.hotwords);
+    contextEdit->setText(values.context);
+    volcArkKeyEdit->setText(values.arkKey);
+    volcSpeechKeyEdit->setText(values.speechKey);
   }
-  if (!current.name.isEmpty() || !current.entries.isEmpty())
-    loadedIni.append(current);
-
-  QStringList hotkeys;
-  for (const auto &sec : loadedIni) {
-    if (sec.name.isEmpty()) {
-      for (const auto &e : sec.entries) {
-        if (source.unified() && e.key != "AudioDevice" &&
-            !e.key.startsWith("Hotkey/"))
-          continue;
-        if (e.key == "ArkApiKey")
-          volcArkKeyEdit->setText(e.value);
-        else if (e.key == "SpeechApiKey")
-          volcSpeechKeyEdit->setText(e.value);
-        else if (e.key == "Hotwords")
-          hotwordsEdit->setPlainText(e.value);
-        else if (e.key == "Context")
-          contextEdit->setText(e.value);
-        else if (e.key == "AudioDevice")
-          audioDeviceEdit->setText(e.value);
-        else if (e.key.startsWith("Hotkey/") && !e.value.isEmpty())
-          hotkeys.append(e.value);
-      }
-    } else if (sec.name == "Hotkey") {
-      for (const auto &e : sec.entries) {
-        if (!e.value.isEmpty())
-          hotkeys.append(e.value);
-      }
-    }
-  }
-  hotkeyEdit->setText(hotkeys.isEmpty() ? QStringLiteral("Alt_R")
-                                        : hotkeys.join(", "));
 }
-
 #endif
 
 void SettingsDialog::loadAsrJson() {
@@ -2170,23 +1742,6 @@ void SettingsDialog::loadAsrJson() {
   const int devIdx = onnxDeviceCombo->findData(onnx["device"].toString());
   if (devIdx >= 0)
     onnxDeviceCombo->setCurrentIndex(devIdx);
-}
-
-static QString canonicalProtocol(const QString &raw) {
-  const QString p = raw.trimmed();
-  if (p == "openai_chat" || p == "openai")
-    return QStringLiteral("openai_chat");
-  if (p == "anthropic_messages" || p == "anthropic")
-    return QStringLiteral("anthropic_messages");
-  return QStringLiteral("volc_ark");
-}
-
-static QString protocolShortLabel(const QString &proto) {
-  if (proto == "openai_chat")
-    return QStringLiteral("OpenAI Chat");
-  if (proto == "anthropic_messages")
-    return QStringLiteral("Anthropic Messages");
-  return QStringLiteral("火山方舟");
 }
 
 void SettingsDialog::loadPolishJson() {
@@ -2706,18 +2261,6 @@ void SettingsDialog::setFeedback(const QString &text, const QString &kind) {
   feedbackLabel->style()->polish(feedbackLabel);
 }
 
-static QStringList splitWords(const QString &text) {
-  const QStringList hotwordsList =
-      text.split(QRegularExpression("[,，\\r\\n]+"), Qt::SkipEmptyParts);
-  QStringList cleanWords;
-  for (const auto &w : hotwordsList) {
-    const QString t = w.trimmed();
-    if (!t.isEmpty())
-      cleanWords.append(t);
-  }
-  return cleanWords;
-}
-
 #ifndef Q_OS_WIN
 bool SettingsDialog::saveFcitxIni(QString &error) {
   if (!iniReadable) {
@@ -2725,64 +2268,16 @@ bool SettingsDialog::saveFcitxIni(QString &error) {
     error = "无法读取现有 voicetype.conf，拒绝覆盖保存";
     return false;
   }
-  QStringList keys;
-  for (const auto &part : hotkeyEdit->text().split(QRegularExpression("[,，]+"),
-                                                   Qt::SkipEmptyParts)) {
-    const QString trimmed = part.trimmed();
-    if (!trimmed.isEmpty())
-      keys.append(trimmed);
-  }
-  if (keys.isEmpty()) {
+  if (!::saveFcitxIni(fcitxPath, loadedIni,
+                      {hotkeyEdit->text(), audioDeviceEdit->text(),
+                       hotwordsEdit->toPlainText(), contextEdit->text(),
+                       volcArkKeyEdit->text(), volcSpeechKeyEdit->text()},
+                      error)) {
     selectPage(GeneralPage);
-    error = "请至少填写一个听写快捷键（例如 Alt_R 或 F8）";
     return false;
   }
-  const auto cleanWords = splitWords(hotwordsEdit->toPlainText());
-
-  QList<IniSection> out;
-  IniSection root;
-  for (const auto &sec : loadedIni) {
-    if (sec.name.isEmpty()) {
-      for (const auto &e : sec.entries) {
-        if (e.key == "ArkApiKey" || e.key == "SpeechApiKey" ||
-            e.key == "Hotwords" || e.key == "Context" ||
-            e.key == "AudioDevice" || e.key.startsWith("Hotkey/"))
-          continue;
-        root.entries.append(e);
-      }
-    } else if (sec.name != "Hotkey") {
-      out.append(sec);
-    }
-  }
-
-  root.entries.append(
-      {"ArkApiKey", sanitizeSingleLine(volcArkKeyEdit->text())});
-  root.entries.append(
-      {"SpeechApiKey", sanitizeSingleLine(volcSpeechKeyEdit->text())});
-  root.entries.append({"Hotwords", cleanWords.join(", ")});
-  root.entries.append({"Context", sanitizeSingleLine(contextEdit->text())});
-  root.entries.append(
-      {"AudioDevice", sanitizeSingleLine(audioDeviceEdit->text())});
-
-  IniSection hotkeySec;
-  hotkeySec.name = QStringLiteral("Hotkey");
-  for (int i = 0; i < keys.size(); ++i)
-    hotkeySec.entries.append({QString::number(i), sanitizeSingleLine(keys[i])});
-
-  QString text;
-  for (const auto &e : root.entries)
-    text += e.key + '=' + e.value + '\n';
-  text += "\n[Hotkey]\n";
-  for (const auto &e : hotkeySec.entries)
-    text += e.key + '=' + e.value + '\n';
-  for (const auto &sec : out) {
-    text += "\n[" + sec.name + "]\n";
-    for (const auto &e : sec.entries)
-      text += e.key + '=' + e.value + '\n';
-  }
-  return writeSecureFile(fcitxPath, text.toUtf8(), error);
+  return true;
 }
-
 #endif
 
 bool SettingsDialog::saveAsrJson(QString &error, QJsonObject *config) {
@@ -2846,9 +2341,9 @@ bool SettingsDialog::saveAsrJson(QString &error, QJsonObject *config) {
     (*config)["asr"] = doc;
     return true;
   }
-  return writeSecureFile(configDir + "asr.json",
-                         QJsonDocument(doc).toJson(QJsonDocument::Indented),
-                         error);
+  return writeOwnerOnlyFile(configDir + "asr.json",
+                            QJsonDocument(doc).toJson(QJsonDocument::Indented),
+                            error);
 }
 
 bool SettingsDialog::savePolishJson(QString &error, QJsonObject *config) {
@@ -2934,7 +2429,7 @@ bool SettingsDialog::savePolishJson(QString &error, QJsonObject *config) {
       (*config)["polish"] = doc;
       return true;
     }
-    if (!writeSecureFile(
+    if (!writeOwnerOnlyFile(
             arkPath, QJsonDocument(doc).toJson(QJsonDocument::Indented), error))
       return false;
   }
@@ -2968,8 +2463,6 @@ bool SettingsDialog::saveWordBookJson(QString &error, QJsonObject *config) {
   }
   QJsonObject words;
   QSet<QString> seen;
-  static const QRegularExpression term(
-      R"(\A(?=.*\p{L})[\p{L}\p{N} _+.#-]{1,64}\z)");
   for (int row = 0; row < wordTable->rowCount(); ++row) {
     const auto wrong = wordTable->item(row, 0)
                            ? wordTable->item(row, 0)->text().trimmed()
@@ -2977,7 +2470,7 @@ bool SettingsDialog::saveWordBookJson(QString &error, QJsonObject *config) {
     const auto right = wordTable->item(row, 1)
                            ? wordTable->item(row, 1)->text().trimmed()
                            : QString();
-    if (!term.match(wrong).hasMatch() || !term.match(right).hasMatch()) {
+    if (!validWordBookTerm(wrong) || !validWordBookTerm(right)) {
       selectPage(WordBookPage);
       wordTable->selectRow(row);
       error = "错词本第 " + QString::number(row + 1) +
@@ -3007,24 +2500,12 @@ bool SettingsDialog::saveWordBookJson(QString &error, QJsonObject *config) {
     return false;
   }
   const auto bytes = QJsonDocument(book).toJson();
-  if (!writeSecureFile(configDir + "corrections.json", bytes, error))
+  if (!writeOwnerOnlyFile(configDir + "corrections.json", bytes, error))
     return false;
   loadedWordBook = bytes;
   wordBookDirty = false;
   return true;
 }
-
-#ifndef Q_OS_WIN
-void SettingsDialog::notifyFcitxReload() {
-  if (QApplication::platformName() == "offscreen")
-    return;
-  auto msg = QDBusMessage::createMethodCall("org.fcitx.Fcitx5", "/controller",
-                                            "org.fcitx.Fcitx.Controller1",
-                                            "ReloadAddonConfig");
-  msg << QStringLiteral("voicetype");
-  QDBusConnection::sessionBus().call(msg, QDBus::Block, 500);
-}
-#endif
 
 void SettingsDialog::applied() {
 #ifndef Q_OS_WIN
@@ -3042,11 +2523,10 @@ bool SettingsDialog::collectConfig(QJsonObject &doc, QString &error) {
   doc["schema_version"] = 1;
   auto general = doc.value("general").toObject();
   general["hotwords"] =
-      QJsonArray::fromStringList(splitWords(hotwordsEdit->toPlainText()));
+      QJsonArray::fromStringList(splitHotwords(hotwordsEdit->toPlainText()));
   general["context"] = contextEdit->text().trimmed();
 #ifdef Q_OS_WIN
-  if (!VoiceConfig::hotkey(hotkeyEdit->text()) ||
-      injectionMode->currentIndex() < 0 ||
+  if (!validHotkey(hotkeyEdit->text()) || injectionMode->currentIndex() < 0 ||
       previewPosition->currentIndex() < 0) {
     selectPage(GeneralPage);
     error = "请检查快捷键、文本输入方式及实时预览设置";
@@ -3109,16 +2589,8 @@ bool SettingsDialog::importConfig(const QString &path, QString &error) {
     return false;
   }
 #ifdef Q_OS_WIN
-  const auto general = doc["general"].toObject();
-  const auto mode = general["injection_mode"].toString("unicode");
-  const auto preview =
-      doc["ui"].toObject()["preview_position"].toString("bar");
-  if (!VoiceConfig::hotkey(general["hotkey"].toString("F8")) ||
-      (mode != "unicode" && mode != "clipboard") ||
-      !VoiceConfig::validPreviewPosition(preview)) {
-    error = "无法识别配置中的快捷键、文本输入方式或实时预览设置";
+  if (!validateWinImport(doc, error))
     return false;
-  }
 #endif
   if (!source.save(doc, error))
     return false;
@@ -3275,214 +2747,4 @@ void SettingsDialog::testPolishConnection() {
                   .arg(text.left(60)));
         }
       });
-}
-
-static QString ensureSlash(QString dir) {
-  if (!dir.endsWith('/'))
-    dir += '/';
-  return dir;
-}
-
-static std::optional<QJsonObject> readRegularJsonObject(const QString &path,
-                                                        bool &exists) {
-  const QFileInfo info(path);
-  if (info.isSymLink()) {
-    exists = true;
-    return std::nullopt;
-  }
-  if (!info.exists()) {
-    exists = false;
-    return QJsonObject{};
-  }
-  exists = true;
-  QFile file(path);
-  if (!info.isFile() || !file.open(QIODevice::ReadOnly))
-    return std::nullopt;
-  const auto raw = file.readAll();
-  if (file.error() != QFile::NoError || raw.trimmed().isEmpty())
-    return std::nullopt;
-  const auto doc = QJsonDocument::fromJson(raw);
-  if (!doc.isObject())
-    return std::nullopt;
-  return doc.object();
-}
-
-static bool validWordBookObject(const QJsonObject &obj) {
-  if (!obj["enabled"].isBool() || !obj["words"].isObject())
-    return false;
-  const auto words = obj["words"].toObject();
-  return std::all_of(words.begin(), words.end(),
-                     [](const QJsonValue &v) { return v.isString(); });
-}
-
-static bool updateField(VoiceConfig &source, const QString &section,
-                        const QString &key, const QJsonValue &value,
-                        QString &error) {
-  auto doc = source.root;
-  doc["schema_version"] = 1;
-  auto obj = doc.value(section).toObject();
-  obj[key] = value;
-  doc[section] = obj;
-  return source.save(doc, error);
-}
-
-std::optional<bool> SettingsDialog::readPolishEnabled(const QString &dir) {
-  const VoiceConfig source(dir);
-  if (!source.error.isEmpty())
-    return {};
-  if (source.unified())
-    return source.root["polish"].toObject()["enabled"].toBool();
-  return QFileInfo::exists(ensureSlash(dir) + "polish.enabled");
-}
-
-bool SettingsDialog::togglePolishEnabled(const QString &dir, bool enabled,
-                                         QString &error) {
-  VoiceConfig source(dir);
-  if (source.unified())
-    return updateField(source, "polish", "enabled", enabled, error);
-  QFile flag(ensureSlash(dir) + "polish.enabled");
-  if (enabled == flag.exists())
-    return true;
-  if (enabled ? (QFileInfo::exists(ensureSlash(dir) + "ark.json") &&
-                 flag.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-              : flag.remove())
-    return true;
-  error = "无法切换 AI 润色";
-  return false;
-}
-
-static std::optional<QJsonObject> quickProfiles(const VoiceConfig &source) {
-  if (!source.error.isEmpty())
-    return {};
-  if (source.unified()) {
-    const auto polish = source.root["polish"].toObject();
-    if (!polish.contains("profiles"))
-      return {};
-    return polish;
-  }
-  bool exists = false;
-  const auto obj = readRegularJsonObject(
-      QFileInfo(source.path).dir().filePath("ark.json"), exists);
-  return exists ? obj : std::nullopt;
-}
-
-QList<QuickProfileItem>
-    SettingsDialog::readQuickProfiles(const QString &voiceConfigDir) {
-  QList<QuickProfileItem> out;
-  const auto obj = quickProfiles(VoiceConfig(voiceConfigDir));
-  if (!obj)
-    return out;
-  if (obj->contains("profiles") && (*obj)["profiles"].isArray()) {
-    const QString activeId = (*obj)["active_profile"].toString().trimmed();
-    const auto arr = (*obj)["profiles"].toArray();
-    for (int i = 0; i < arr.size(); ++i) {
-      if (!arr[i].isObject())
-        continue;
-      const auto p = arr[i].toObject();
-      QuickProfileItem item;
-      item.id = p["id"].toString().trimmed();
-      if (item.id.isEmpty())
-        continue;
-      item.protocol = canonicalProtocol(p["protocol"].toString());
-      item.name = p["name"].toString().trimmed();
-      if (item.name.isEmpty())
-        item.name = protocolShortLabel(item.protocol);
-      item.model = p["model"].toString().trimmed();
-      item.configured =
-          !p["api_key"].toString().trimmed().isEmpty() && !item.model.isEmpty();
-      item.active = activeId.isEmpty() ? out.isEmpty() : (item.id == activeId);
-      out.append(item);
-    }
-    return out;
-  }
-  // Legacy flat ark.json
-  QuickProfileItem legacy;
-  legacy.protocol = canonicalProtocol((*obj)["protocol"].toString());
-  legacy.id = legacy.protocol;
-  legacy.name = protocolShortLabel(legacy.protocol);
-  legacy.model = (*obj)["model"].toString().trimmed();
-  legacy.configured = !(*obj)["api_key"].toString().trimmed().isEmpty() &&
-                      !legacy.model.isEmpty();
-  legacy.active = true;
-  out.append(legacy);
-  return out;
-}
-
-bool SettingsDialog::switchActivePolishProfile(const QString &voiceConfigDir,
-                                               const QString &profileId,
-                                               QString &error) {
-  const QString targetId = profileId.trimmed();
-  if (targetId.isEmpty()) {
-    error = "无效的润色实例 ID";
-    return false;
-  }
-  VoiceConfig source(voiceConfigDir);
-  auto obj = quickProfiles(source);
-  if (!obj) {
-    error = "请先在详细设置中配置 AI 润色";
-    return false;
-  }
-  if (!obj->contains("profiles") || !(*obj)["profiles"].isArray()) {
-    return true;
-  }
-  const auto arr = (*obj)["profiles"].toArray();
-  const bool found =
-      std::any_of(arr.begin(), arr.end(), [&](const QJsonValue &v) {
-        return v.isObject() &&
-               v.toObject()["id"].toString().trimmed() == targetId;
-      });
-  if (!found) {
-    error = "未找到指定的润色实例";
-    return false;
-  }
-  if (source.unified())
-    return updateField(source, "polish", "active_profile", targetId, error);
-  const QString path = ensureSlash(voiceConfigDir) + "ark.json";
-  (*obj)["active_profile"] = targetId;
-  return writeOwnerOnlyFile(
-      path, QJsonDocument(*obj).toJson(QJsonDocument::Indented), error);
-}
-
-std::optional<bool>
-    SettingsDialog::readWordBookEnabled(const QString &voiceConfigDir) {
-  const VoiceConfig source(voiceConfigDir);
-  if (!source.error.isEmpty())
-    return {};
-  if (source.unified())
-    return source.root["corrections"].toObject()["enabled"].toBool();
-  bool exists = false;
-  const auto obj = readRegularJsonObject(
-      ensureSlash(voiceConfigDir) + "corrections.json", exists);
-  if (!obj)
-    return std::nullopt;
-  if (!exists)
-    return true;
-  if (!validWordBookObject(*obj))
-    return std::nullopt;
-  return (*obj)["enabled"].toBool();
-}
-
-bool SettingsDialog::toggleWordBookEnabled(const QString &voiceConfigDir,
-                                           bool enabled, QString &error) {
-  VoiceConfig source(voiceConfigDir);
-  if (source.unified())
-    return updateField(source, "corrections", "enabled", enabled, error);
-  const QString path = ensureSlash(voiceConfigDir) + "corrections.json";
-  bool exists = false;
-  auto obj = readRegularJsonObject(path, exists);
-  if (!obj) {
-    error = "无法读取 corrections.json，为避免覆盖未修改";
-    return false;
-  }
-  if (!exists) {
-    obj = QJsonObject{{"enabled", enabled}, {"words", QJsonObject{}}};
-  } else {
-    if (!validWordBookObject(*obj)) {
-      error = "corrections.json 格式损坏，为避免覆盖未修改";
-      return false;
-    }
-    (*obj)["enabled"] = enabled;
-  }
-  return writeOwnerOnlyFile(
-      path, QJsonDocument(*obj).toJson(QJsonDocument::Indented), error);
 }

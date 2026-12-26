@@ -1,12 +1,11 @@
 #pragma once
-
-#include <QDialog>
-#include <QJsonObject>
-#include <QList>
-#include "updater/updater.h"
-#ifdef Q_OS_WIN
-#include "windows/win_hotkey.h"
+#include "config/config_models.h"
+#include "config/voice_config.h"
+#ifndef Q_OS_WIN
+#include "config/fcitx_ini.h"
 #endif
+#include "updater/updater.h"
+#include <QDialog>
 #include <QNetworkAccessManager>
 #include <QSettings>
 #include <QString>
@@ -28,41 +27,6 @@ class QStackedWidget;
 class QTableWidget;
 class QWidget;
 class Transcript;
-
-// An empty snapshot means absence, never a broken or inaccessible file.
-struct VoiceConfig {
-  explicit VoiceConfig(const QString &dir);
-  QString path;
-  QString error;
-  QJsonObject root;
-  bool unified() const;
-  bool save(const QJsonObject &next, QString &failure);
-  QString skin(const QSettings &settings) const;
-  QString theme(const QSettings &settings) const;
-  bool setUi(QSettings &settings, const QString &key, const QString &value,
-             QString &failure);
-#ifdef Q_OS_WIN
-  static std::optional<vt::Hotkey> hotkey(QString text);
-  static bool validPreviewPosition(const QString &mode);
-#endif
-};
-
-struct RecentComparison {
-  static RecentComparison fromDelivery(const QString &raw, const QString &text,
-                                       const QString &reason, quint64 ms);
-  QString summary;
-  QString raw;
-  QString committed;
-};
-
-struct QuickProfileItem {
-  QString id;
-  QString name;
-  QString protocol;
-  QString model;
-  bool configured = false;
-  bool active = false;
-};
 
 class SettingsDialog : public QDialog {
   Q_OBJECT
@@ -87,22 +51,8 @@ public:
   bool exportConfig(const QString &path, QString &error);
   bool importConfig(const QString &path, QString &error);
 
-  // Shared helpers for the floating bar quick menu & automated tests.
-  static QString normalizePolishEndpoint(const QString &protocol,
-                                         const QString &baseUrl);
   static QString quickMenuStyle(const VoiceConfig &config,
                                 const QSettings &settings);
-  static std::optional<bool> readPolishEnabled(const QString &dir);
-  static bool togglePolishEnabled(const QString &dir, bool enabled,
-                                  QString &error);
-  static QList<QuickProfileItem>
-      readQuickProfiles(const QString &voiceConfigDir);
-  static bool switchActivePolishProfile(const QString &voiceConfigDir,
-                                        const QString &profileId,
-                                        QString &error);
-  static std::optional<bool> readWordBookEnabled(const QString &voiceConfigDir);
-  static bool toggleWordBookEnabled(const QString &voiceConfigDir, bool enabled,
-                                    QString &error);
 
 signals:
   void settingsApplied();
@@ -110,30 +60,6 @@ signals:
   void comparisonCleared();
 
 private:
-  struct IniEntry {
-    QString key;
-    QString value;
-  };
-  struct IniSection {
-    QString name;
-    QList<IniEntry> entries;
-  };
-  struct PolishProfile {
-    QString id;
-    QString name;
-    QString protocol = QStringLiteral("volc_ark");
-    QString baseUrl;
-    QString apiKey;
-    QString model;
-    QString thinking = QStringLiteral("disabled");
-    int thinkingBudget = 1024;
-    QString reasoningEffort = QStringLiteral("default");
-    int maxTokens = 0;
-    int timeoutBaseSec = 5;
-    int timeoutMaxSec = 30;
-    QString systemPrompt;
-  };
-
   void buildUi();
   QWidget *buildSidebar();
   QWidget *buildGeneralPage();
@@ -152,7 +78,6 @@ private:
 #ifndef Q_OS_WIN
   void loadFcitxIni();
   bool saveFcitxIni(QString &error);
-  void notifyFcitxReload();
 #endif
   void loadAsrJson();
   void loadPolishJson();
@@ -177,11 +102,6 @@ private:
   void addWordRow(const QString &wrong, const QString &right);
   void filterWordTable(const QString &query);
   void setFeedback(const QString &text, const QString &kind = {});
-
-  std::optional<QByteArray> readRegularFile(const QString &path,
-                                            bool &exists) const;
-  bool writeSecureFile(const QString &path, const QByteArray &data,
-                       QString &error) const;
 
   QSettings &settings;
   QString configDir;
@@ -211,8 +131,10 @@ private:
 #endif
   QPlainTextEdit *hotwordsEdit = nullptr;
   QLineEdit *contextEdit = nullptr;
+#ifndef Q_OS_WIN
   QList<IniSection> loadedIni;
   bool iniReadable = true;
+#endif
 
   // ASR page (volc keys in voicetype.conf + presets in asr.json)
   QButtonGroup *asrGroup = nullptr;

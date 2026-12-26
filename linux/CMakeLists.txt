@@ -14,6 +14,7 @@ install(FILES fcitx5/voicetype.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/add
 
 if(VOICETYPE_BAR)
     find_package(LayerShellQt REQUIRED)
+    target_sources(voicetype-desktop PRIVATE platform/secure_io_posix.cpp platform/settings_platform_linux.cpp)
     target_link_libraries(voicetype-desktop PUBLIC Qt6::DBus)
     add_executable(voicetype-bar bar/bar.cpp)
     set_target_properties(voicetype-bar PROPERTIES AUTOMOC ON)

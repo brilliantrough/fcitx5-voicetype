@@ -49,7 +49,7 @@ fn valid_term(word: &str) -> bool {
         props::{GeneralCategory, GeneralCategoryGroup as Group},
         CodePointMapData,
     };
-    // Match the editor's Unicode letter and number categories (wordbook.h).
+    // Match the editor's Unicode letter and number categories (config_models.cpp).
     let category = CodePointMapData::<GeneralCategory>::new();
     let allowed = Group::Letter.union(Group::Number);
     word.trim() == word

@@ -10,7 +10,7 @@ LAYERS = ('include', 'desktop', 'linux', 'windows')
 # tokens for quoted header names; a raw string cannot be a header name.
 TOKENS = re.compile(r'''R"([^\s()\\]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' ''', re.S | re.X)
 CORE = set('''QByteArray QChar QCoreApplication QDateTime QDir QDirIterator QFile QFileDevice
-QFileInfo QIODevice QJsonArray QJsonDocument QJsonObject QJsonParseError QJsonValue QList
+QFileInfo QHash QIODevice QJsonArray QJsonDocument QJsonObject QJsonParseError QJsonValue QList
 QMap QMetaType QObject QPair QRegularExpression QSaveFile QSet QSettings QStandardPaths
 QString QStringList QStringView QTextStream QUrl QVariant QVector QtGlobal'''.lower().split())
 
@@ -49,9 +49,9 @@ def check_header(root, src, name, headers):
         targets.update(headers.get(key, ()))
     if (root / 'desktop').exists() and ('..' in name.split('/') or Path(name).is_absolute()):
         raise ValueError('non-local path: ' + name)
-    qt = key.startswith('q')
+    qt = name.startswith('Q') or key.startswith('qt')
     fcitx = key.startswith('fcitx') and key != 'fcitx_ini.h'
-    if (file.startswith('desktop/') and file not in ('desktop/settings/settings_dialog.cpp', 'desktop/settings/settings_dialog.h')
+    if (file.startswith('desktop/')
             and (fcitx or any(t.startswith(('windows/', 'linux/')) for t in targets if (root / t).is_file() or t == key))):
         raise ValueError('desktop -> host: ' + name)
     if file.startswith('desktop/config/') and ((qt and key not in CORE and not key.startswith('qtcore/'))

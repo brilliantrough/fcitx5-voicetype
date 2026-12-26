@@ -1,3 +1,4 @@
+#include "config/quick_ops.h"
 #include "linux/bar/bar_position.h"
 #include "settings/settings_dialog.h"
 #include "ui/skin_picker.h"
@@ -19,6 +20,7 @@
 #include <QTemporaryDir>
 #ifdef Q_OS_WIN
 #include "windows/win_preview.h"
+#include "windows/win_hotkey_parse.h"
 #include "windows/win_secfile.h"
 #include <QProcess>
 #endif
@@ -158,10 +160,10 @@ int main(int argc, char **argv) {
 
   // Exercise unified SettingsDialog round-trip (Fcitx INI + asr.json + ark.json
   // + 0600 perms).
-  if (SettingsDialog::normalizePolishEndpoint("openai_chat",
+  if (normalizePolishEndpoint("openai_chat",
                                               "https://api.example/v1/") !=
           "https://api.example/v1/chat/completions" ||
-      SettingsDialog::normalizePolishEndpoint("anthropic_messages",
+      normalizePolishEndpoint("anthropic_messages",
                                               "https://claude.example") !=
           "https://claude.example/v1/messages")
     qFatal("Unexpected polish endpoint normalization");
@@ -276,16 +278,16 @@ int main(int argc, char **argv) {
   // Exercise quick-menu helpers: switch active polish profile, toggle wordbook
   // preserving words + 0600, and reject invalid/symlink inputs.
   QString helperErr;
-  if (SettingsDialog::switchActivePolishProfile(voiceDir, "", helperErr))
+  if (vt::switchActivePolishProfile(voiceDir, "", helperErr))
     qFatal("Empty profileId must be rejected");
-  if (!SettingsDialog::switchActivePolishProfile(voiceDir, "volc_ark",
+  if (!vt::switchActivePolishProfile(voiceDir, "volc_ark",
                                                  helperErr))
     qFatal("switchActivePolishProfile failed");
   if ((QFileInfo(voiceDir + "/ark.json").permissions() &
        (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther |
         QFile::WriteOther)) != 0)
     qFatal("switchActivePolishProfile must preserve 0600");
-  const auto quickList = SettingsDialog::readQuickProfiles(voiceDir);
+  const auto quickList = vt::readQuickProfiles(voiceDir);
   if (quickList.size() != 4 || !quickList[0].active || quickList[2].active ||
       quickList[2].model != "claude-sonnet-4-5")
     qFatal("Quick profile switch lost profiles or failed to activate volc_ark");
@@ -297,8 +299,8 @@ int main(int argc, char **argv) {
     wb.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     wb.write(R"({"enabled":true,"words":{"蓝图":"Blue"}})");
   }
-  if (!SettingsDialog::toggleWordBookEnabled(voiceDir, false, helperErr) ||
-      SettingsDialog::readWordBookEnabled(voiceDir) !=
+  if (!vt::toggleWordBookEnabled(voiceDir, false, helperErr) ||
+      vt::readWordBookEnabled(voiceDir) !=
           std::optional<bool>(false))
     qFatal("toggleWordBookEnabled failed");
   {
@@ -329,16 +331,16 @@ int main(int argc, char **argv) {
       qFatal("Cannot write corrupted corrections.json");
     wb.write(R"({"enabled":true,"words":{"a":123}})");
   }
-  if (SettingsDialog::readWordBookEnabled(voiceDir).has_value() ||
-      SettingsDialog::toggleWordBookEnabled(voiceDir, false, helperErr))
+  if (vt::readWordBookEnabled(voiceDir).has_value() ||
+      vt::toggleWordBookEnabled(voiceDir, false, helperErr))
     qFatal("Corrupted wordbook must be rejected");
   // Symlink ark.json must be rejected.
   QTemporaryDir symDir;
   if (!symDir.isValid())
     qFatal("Cannot create symlink test dir");
   if (!QFile::link(voiceDir + "/ark.json", symDir.filePath("ark.json")) ||
-      !SettingsDialog::readQuickProfiles(symDir.path()).isEmpty() ||
-      SettingsDialog::switchActivePolishProfile(symDir.path(), "volc_ark",
+      !vt::readQuickProfiles(symDir.path()).isEmpty() ||
+      vt::switchActivePolishProfile(symDir.path(), "volc_ark",
                                                 helperErr))
     qFatal("Symlink ark.json must be rejected");
 
@@ -394,9 +396,9 @@ int main(int argc, char **argv) {
 #endif
   };
   seed(QJsonDocument(initial).toJson());
-  if (SettingsDialog::readPolishEnabled(voiceDir) !=
+  if (vt::readPolishEnabled(voiceDir) !=
           std::optional<bool>(false) ||
-      SettingsDialog::readWordBookEnabled(voiceDir) !=
+      vt::readWordBookEnabled(voiceDir) !=
           std::optional<bool>(false))
     qFatal("Absent unified switches must be off");
   SettingsDialog unified(settings, voiceDir, fcitxIni, true);
@@ -550,7 +552,7 @@ int main(int argc, char **argv) {
   auto *previewPos = unified.findChild<QComboBox *>("previewPosition");
   auto *devices = unified.findChild<QComboBox *>("audioDevice");
   auto *hotkey = unified.findChild<QLineEdit *>("hotkey");
-  const auto parsed = VoiceConfig::hotkey(key);
+  const auto parsed = vt::parseHotkey(key.toStdString());
   if (!parsed || parsed->modifiers != (MOD_CONTROL | MOD_ALT) ||
       parsed->key != VK_SPACE || !preRoll || !preRoll->isChecked() ||
       !injection || injection->currentData() != "clipboard" || !previewPos ||
@@ -618,9 +620,9 @@ int main(int argc, char **argv) {
   hotkey->setText(key);
 #endif
   if (!unified.saveAll() ||
-      !SettingsDialog::togglePolishEnabled(voiceDir, true, problem) ||
-      !SettingsDialog::toggleWordBookEnabled(voiceDir, true, problem) ||
-      !SettingsDialog::switchActivePolishProfile(voiceDir, "b", problem) ||
+      !vt::togglePolishEnabled(voiceDir, true, problem) ||
+      !vt::toggleWordBookEnabled(voiceDir, true, problem) ||
+      !vt::switchActivePolishProfile(voiceDir, "b", problem) ||
       unified.saveAll())
     qFatal("Unified save, quick switch or stale write protection failed");
   const VoiceConfig saved(voiceDir);
@@ -659,9 +661,9 @@ int main(int argc, char **argv) {
     SettingsDialog broken(settings, voiceDir, fcitxIni, false);
     if (VoiceConfig(voiceDir).error.isEmpty() || broken.saveAll() ||
         broken.importConfig(transfer, problem) ||
-        SettingsDialog::togglePolishEnabled(voiceDir, true, problem) ||
-        SettingsDialog::toggleWordBookEnabled(voiceDir, true, problem) ||
-        SettingsDialog::switchActivePolishProfile(voiceDir, "a", problem))
+        vt::togglePolishEnabled(voiceDir, true, problem) ||
+        vt::toggleWordBookEnabled(voiceDir, true, problem) ||
+        vt::switchActivePolishProfile(voiceDir, "a", problem))
       qFatal("Unsafe or malformed single-file configuration was not rejected");
   };
   for (const auto *invalid :
@@ -682,7 +684,7 @@ int main(int argc, char **argv) {
                                     QDir::toNativeSeparators(junction),
                                     QDir::toNativeSeparators(voiceDir)}) != 0 ||
       VoiceConfig(junction).error.isEmpty() ||
-      SettingsDialog::togglePolishEnabled(junction, true, problem) ||
+      vt::togglePolishEnabled(junction, true, problem) ||
       !RemoveDirectoryW(junction.toStdWString().c_str()))
     qFatal("Junction was not rejected");
   if (QProcess::execute("icacls.exe", {QDir::toNativeSeparators(file), "/grant",

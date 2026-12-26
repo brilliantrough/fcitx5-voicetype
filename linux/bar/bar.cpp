@@ -1,3 +1,4 @@
+#include "config/quick_ops.h"
 #include "linux/bar/bar_position.h"
 #include "settings/settings_dialog.h"
 #include "ui/skin_picker.h"
@@ -69,8 +70,8 @@ class Bar : public QWidget {
   vt::UpdateManager updater{settings, this};
 
   void syncBarLabels() {
-    view.polish = SettingsDialog::readPolishEnabled(config).value_or(false);
-    const auto profiles = SettingsDialog::readQuickProfiles(config);
+    view.polish = vt::readPolishEnabled(config).value_or(false);
+    const auto profiles = vt::readQuickProfiles(config);
     QString label;
     if (!view.polish) {
       label = QStringLiteral("原文");
@@ -157,13 +158,13 @@ class Bar : public QWidget {
   }
 
   void togglePolishFlag() {
-    const auto on = SettingsDialog::readPolishEnabled(config);
-    if (on && !*on && SettingsDialog::readQuickProfiles(config).isEmpty()) {
+    const auto on = vt::readPolishEnabled(config);
+    if (on && !*on && vt::readQuickProfiles(config).isEmpty()) {
       openSettings(SettingsDialog::PolishPage);
       return;
     }
     QString error;
-    if (!on || !SettingsDialog::togglePolishEnabled(config, !*on, error)) {
+    if (!on || !vt::togglePolishEnabled(config, !*on, error)) {
       message("切换失败");
       return;
     }
@@ -210,7 +211,7 @@ class Bar : public QWidget {
 
     // Quick toggles
     const bool polishOn =
-        SettingsDialog::readPolishEnabled(config).value_or(false);
+        vt::readPolishEnabled(config).value_or(false);
     auto *polishRow = addToggleMenuRow("AI 文本润色", polishOn,
                                        polishOn ? "已开启" : "已关闭");
     connect(polishRow, &QPushButton::clicked, this, [this] {
@@ -221,7 +222,7 @@ class Bar : public QWidget {
       });
     });
 
-    const auto wbState = SettingsDialog::readWordBookEnabled(config);
+    const auto wbState = vt::readWordBookEnabled(config);
     const bool wbOn = wbState.value_or(false);
     auto *wbRow =
         addToggleMenuRow("本地错词本", wbOn,
@@ -232,7 +233,7 @@ class Bar : public QWidget {
         return;
       }
       QString err;
-      if (!SettingsDialog::toggleWordBookEnabled(config, !wbOn, err))
+      if (!vt::toggleWordBookEnabled(config, !wbOn, err))
         message("错词本切换失败");
       QTimer::singleShot(0, this, [this] {
         if (quickMenu.isVisible())
@@ -242,7 +243,7 @@ class Bar : public QWidget {
 
     // Quick polish instance switcher
     const QFontMetrics fm(font());
-    const auto profiles = SettingsDialog::readQuickProfiles(config);
+    const auto profiles = vt::readQuickProfiles(config);
     if (!profiles.isEmpty()) {
       addMenuDivider();
       auto *sec = new QLabel("润色模型实例");
@@ -279,7 +280,7 @@ class Bar : public QWidget {
             return;
           }
           QString err;
-          if (SettingsDialog::switchActivePolishProfile(config, p.id, err)) {
+          if (vt::switchActivePolishProfile(config, p.id, err)) {
             resizeBar();
             QTimer::singleShot(0, this, [this] {
               if (quickMenu.isVisible())

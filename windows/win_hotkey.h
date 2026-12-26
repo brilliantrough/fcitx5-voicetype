@@ -1,6 +1,7 @@
 #pragma once
 
 #include "session_controller.h"
+#include "win_hotkey_parse.h"
 #include <bitset>
 #ifdef _WIN32
 #include <thread>
@@ -8,11 +9,6 @@
 #endif
 
 namespace vt {
-// Modifier bits are MOD_ALT/CONTROL/SHIFT/WIN; key is a Win32 virtual key.
-struct Hotkey {
-  unsigned key = 0x77; // F8
-  unsigned modifiers = 0;
-};
 struct KeyEvent {
   unsigned key, scan;
   uint32_t time;
