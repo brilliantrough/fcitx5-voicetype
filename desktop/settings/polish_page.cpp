@@ -96,26 +96,9 @@ PolishPage::PolishPage(const VoiceConfig &config, const QString &dir)
   urlCol->addWidget(polishEndpointHint);
   mainForm->addRow("Base URL / Endpoint", urlCol);
 
-  auto *keyWrap = new QWidget;
-  auto *keyRow = new QHBoxLayout(keyWrap);
-  keyRow->setContentsMargins(0, 0, 0, 0);
-  keyRow->setSpacing(6);
-  polishApiKeyEdit = new QLineEdit;
-  polishApiKeyEdit->setEchoMode(QLineEdit::Password);
-  polishApiKeyEdit->setPlaceholderText("输入本实例独立的 API Key");
-  polishKeyToggleBtn = new QPushButton("显示");
-  polishKeyToggleBtn->setObjectName("ghostBtn");
-  polishKeyToggleBtn->setFixedWidth(56);
-  polishKeyToggleBtn->setCursor(Qt::PointingHandCursor);
-  connect(polishKeyToggleBtn, &QPushButton::clicked, this, [this] {
-    const bool hidden = polishApiKeyEdit->echoMode() == QLineEdit::Password;
-    polishApiKeyEdit->setEchoMode(hidden ? QLineEdit::Normal
-                                         : QLineEdit::Password);
-    polishKeyToggleBtn->setText(hidden ? "隐藏" : "显示");
-  });
-  keyRow->addWidget(polishApiKeyEdit, 1);
-  keyRow->addWidget(polishKeyToggleBtn);
-  mainForm->addRow("API Key", keyWrap);
+  mainForm->addRow("API Key",
+                   makeSecretInput(polishApiKeyEdit, "输入本实例独立的 API Key",
+                                   &polishKeyToggleBtn));
 
   polishModelEdit = new QLineEdit;
   mainForm->addRow("模型名称 (Model)", polishModelEdit);
@@ -464,8 +447,7 @@ void PolishPage::loadProfileToEditor(int index) {
   polishProtoCombo->setCurrentIndex(pIdx >= 0 ? pIdx : 0);
   polishBaseUrlEdit->setText(p.baseUrl);
   polishApiKeyEdit->setEchoMode(QLineEdit::Password);
-  if (polishKeyToggleBtn)
-    polishKeyToggleBtn->setText("显示");
+  polishKeyToggleBtn->setText("显示");
   polishApiKeyEdit->setText(p.apiKey);
   polishModelEdit->setText(p.model);
 
@@ -657,10 +639,9 @@ void PolishPage::updatePolishUi(bool rebuildThinking) {
   const bool showEffort = proto == "openai_chat" && thinking == "enabled";
   const bool showBudget =
       proto == "anthropic_messages" && thinking == "enabled";
-  if (reasonForm) {
-    reasonForm->setRowVisible(effortRow, showEffort);
-    reasonForm->setRowVisible(budgetRow, showBudget);
-  }
+
+  reasonForm->setRowVisible(effortRow, showEffort);
+  reasonForm->setRowVisible(budgetRow, showBudget);
 }
 
 bool PolishPage::savePolishJson(QString &error, QJsonObject *config) {

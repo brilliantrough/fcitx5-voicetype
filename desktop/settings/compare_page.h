@@ -7,8 +7,6 @@
 #include <QWidget>
 namespace vt {
 class Transcript;
-}
-namespace vt {
 class ComparePage final : public QWidget {
   Q_OBJECT
 public:
@@ -19,7 +17,6 @@ signals:
   void comparisonCleared();
 
 private:
-  RecentComparison recentCompare;
   QLabel *compareSummaryLabel = nullptr;
   Transcript *compareBefore = nullptr;
   QPlainTextEdit *compareAfter = nullptr;

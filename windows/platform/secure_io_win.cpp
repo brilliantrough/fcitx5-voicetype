@@ -2,7 +2,6 @@
 #include "config/voice_config.h"
 #include "win_secfile.h"
 #include <QDir>
-#include <QJsonDocument>
 #include <windows.h>
 std::optional<QByteArray> readRegularFile(const QString &path, bool &exists) {
   const auto file = QDir::toNativeSeparators(path).toStdWString();
@@ -46,10 +45,4 @@ QJsonObject readConfigFile(const QString &path, QString &error) {
   }
   const auto data = QByteArray::fromStdString(bytes);
   return parseConfig(data, error);
-}
-
-bool writeConfigFile(const QString &path, const QJsonObject &doc,
-                     QString &error) {
-  const auto data = QJsonDocument(doc).toJson();
-  return writeOwnerOnlyFile(path, data, error);
 }

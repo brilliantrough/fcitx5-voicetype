@@ -35,24 +35,17 @@ public:
 };
 
 void ComparePage::setRecentComparison(const RecentComparison &recent) {
-  recentCompare = recent;
-  if (compareSummaryLabel)
-    compareSummaryLabel->setText(recentCompare.summary.isEmpty()
-                                     ? QStringLiteral("暂无听写记录")
-                                     : recentCompare.summary);
-  if (compareBefore) {
-    compareBefore->setExtraSelections({});
-    compareBefore->setPlainText(recentCompare.raw);
-  }
-  if (compareAfter)
-    compareAfter->setPlainText(recentCompare.committed);
-  if (compareClearBtn)
-    compareClearBtn->setEnabled(!recentCompare.raw.isEmpty() ||
-                                !recentCompare.committed.isEmpty());
+  compareSummaryLabel->setText(recent.summary.isEmpty()
+                                   ? QStringLiteral("暂无听写记录")
+                                   : recent.summary);
+  compareBefore->setExtraSelections({});
+  compareBefore->setPlainText(recent.raw);
+  compareAfter->setPlainText(recent.committed);
+  compareClearBtn->setEnabled(!recent.raw.isEmpty() ||
+                              !recent.committed.isEmpty());
 }
 
-ComparePage::ComparePage(const RecentComparison &recent)
-    : recentCompare(recent) {
+ComparePage::ComparePage(const RecentComparison &recent) {
 
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(28, 20, 28, 20);
@@ -63,9 +56,7 @@ ComparePage::ComparePage(const RecentComparison &recent)
 
   auto *topBar = new QHBoxLayout;
   topBar->setSpacing(8);
-  compareSummaryLabel = new QLabel(recentCompare.summary.isEmpty()
-                                       ? QStringLiteral("暂无听写记录")
-                                       : recentCompare.summary);
+  compareSummaryLabel = new QLabel;
   compareSummaryLabel->setProperty("cardTitle", true);
   auto *addPickedBtn = new QPushButton("将选中错词加入错词本");
   addPickedBtn->setObjectName("addPickedBtn");
@@ -74,8 +65,6 @@ ComparePage::ComparePage(const RecentComparison &recent)
   compareClearBtn = new QPushButton("清除本次记录");
   compareClearBtn->setObjectName("ghostBtn");
   compareClearBtn->setCursor(Qt::PointingHandCursor);
-  compareClearBtn->setEnabled(!recentCompare.raw.isEmpty() ||
-                              !recentCompare.committed.isEmpty());
   topBar->addWidget(compareSummaryLabel, 1);
   topBar->addWidget(addPickedBtn);
   topBar->addWidget(compareClearBtn);
@@ -88,7 +77,6 @@ ComparePage::ComparePage(const RecentComparison &recent)
   compareBefore->setReadOnly(true);
   compareBefore->setUndoRedoEnabled(false);
   compareBefore->setTextInteractionFlags(Qt::NoTextInteraction);
-  compareBefore->setPlainText(recentCompare.raw);
   compareBefore->setPlaceholderText("完成一次语音听写后，这里会显示识别原文");
 
   auto *afterLbl = new QLabel("实际上屏文字");
@@ -96,7 +84,6 @@ ComparePage::ComparePage(const RecentComparison &recent)
   compareAfter = new QPlainTextEdit;
   compareAfter->setReadOnly(true);
   compareAfter->setUndoRedoEnabled(false);
-  compareAfter->setPlainText(recentCompare.committed);
   compareAfter->setPlaceholderText("这里会显示最终提交到输入框的文字");
 
   cardLayout->addWidget(rawLbl);
@@ -112,18 +99,14 @@ ComparePage::ComparePage(const RecentComparison &recent)
   cardLayout->addWidget(privacyTip);
   layout->addWidget(card, 1);
 
+  setRecentComparison(recent);
   connect(addPickedBtn, &QPushButton::clicked, this, [this] {
     const QString picked = compareBefore->picked();
     compareBefore->setExtraSelections({});
     emit pickedWord(picked);
   });
   connect(compareClearBtn, &QPushButton::clicked, this, [this] {
-    recentCompare = {};
-    compareSummaryLabel->setText("暂无听写记录");
-    compareBefore->setExtraSelections({});
-    compareBefore->clear();
-    compareAfter->clear();
-    compareClearBtn->setEnabled(false);
+    setRecentComparison({});
     emit comparisonCleared();
   });
 }

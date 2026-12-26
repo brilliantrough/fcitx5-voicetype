@@ -17,7 +17,6 @@ std::optional<Hotkey> parseHotkey(std::string_view text) {
       {"CTRL_L", VK_LCONTROL}, {"CTRL_R", VK_RCONTROL},  {"ALT", VK_MENU},
       {"ALT_L", VK_LMENU},     {"ALT_R", VK_RMENU},      {"SHIFT", VK_SHIFT},
       {"SHIFT_L", VK_LSHIFT},  {"SHIFT_R", VK_RSHIFT},   {"SUPER_L", VK_LWIN},
-
       {"SUPER_R", VK_RWIN}};
   auto lookup = [](const auto &table, std::string_view name) {
     const auto it = table.find(name);

@@ -1,6 +1,6 @@
 #include "updater/updater.h"
-#include "update_launcher.h"
 #include "ui/ui_style.h"
+#include "update_launcher.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -315,7 +315,8 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
           "QDialog{background:%1;color:%4;font-size:13px;}"
           "QLabel{color:%4;background:transparent;}"
           "QLabel#updateTitle{font-size:18px;font-weight:600;}"
-          "QLabel#verBadge{background:%7;color:%6;border-radius:8px;padding:2px "
+          "QLabel#verBadge{background:%7;color:%6;border-radius:8px;padding:"
+          "2px "
           "9px;font-size:12px;font-weight:600;}"
           "QLabel#mutedHint{color:%5;font-size:12px;}"
           "QPlainTextEdit{background:%2;color:%4;border:1px solid "
@@ -341,9 +342,9 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
   auto *titleLbl =
       new QLabel(QStringLiteral("发现新版本 v%1").arg(info_.version));
   titleLbl->setObjectName("updateTitle");
-  auto *verBadge = new QLabel(QStringLiteral("当前 v%1 → v%2")
-                                  .arg(UpdateManager::currentVersion(),
-                                       info_.version));
+  auto *verBadge =
+      new QLabel(QStringLiteral("当前 v%1 → v%2")
+                     .arg(UpdateManager::currentVersion(), info_.version));
   verBadge->setObjectName("verBadge");
   titleRow->addWidget(titleLbl);
   titleRow->addWidget(verBadge);
@@ -357,9 +358,9 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
   auto *notesView = new QPlainTextEdit;
   notesView->setReadOnly(true);
   notesView->setFont(uiFont(9.5));
-  notesView->setPlainText(
-      info_.notes.isEmpty() ? QStringLiteral("此版本未附带详细更新日志。")
-                            : info_.notes);
+  notesView->setPlainText(info_.notes.isEmpty()
+                              ? QStringLiteral("此版本未附带详细更新日志。")
+                              : info_.notes);
   root->addWidget(notesView, 1);
 
   statusLabel_ = new QLabel;
@@ -371,8 +372,8 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
 #ifdef Q_OS_WIN
     const QString detail = QStringLiteral("校验 SHA-256 后原地升级，保留配置");
 #else
-    const QString detail =
-        QStringLiteral("校验 SHA-256 后原地升级；纯悬浮条免提权，插件变动走 pkexec");
+    const QString detail = QStringLiteral(
+        "校验 SHA-256 后原地升级；纯悬浮条免提权，插件变动走 pkexec");
 #endif
     statusLabel_->setText(
         sz.isEmpty()
@@ -381,14 +382,16 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
                   .arg(chosen.name, sz, detail));
   } else if (!chosen.name.isEmpty()) {
     statusLabel_->setText(QStringLiteral(
-        "此 Release 缺少 SHA256SUMS.txt 校验文件，为确保安全请点击「打开发布页」手动核对下载。"));
+        "此 Release 缺少 SHA256SUMS.txt "
+        "校验文件，为确保安全请点击「打开发布页」手动核对下载。"));
   } else {
 #ifdef Q_OS_WIN
     statusLabel_->setText(QStringLiteral(
         "此 Release 未附带 Windows 安装包，请点击「打开发布页」查看。"));
 #else
-    statusLabel_->setText(QStringLiteral(
-        "此 Release 未附带 Linux 预编译包，可在仓库执行 git pull && ./scripts/install 或点击「打开发布页」。"));
+    statusLabel_->setText(
+        QStringLiteral("此 Release 未附带 Linux 预编译包，可在仓库执行 git "
+                       "pull && ./scripts/install 或点击「打开发布页」。"));
 #endif
   }
   root->addWidget(statusLabel_);
@@ -437,7 +440,8 @@ UpdateDialog::UpdateDialog(QSettings &settings, const ReleaseInfo &info,
   updateBtn_->setObjectName("primaryUpdateBtn");
   updateBtn_->setCursor(Qt::PointingHandCursor);
   updateBtn_->setEnabled(info_.hasDirectDownload());
-  connect(updateBtn_, &QPushButton::clicked, this, &UpdateDialog::startDownload);
+  connect(updateBtn_, &QPushButton::clicked, this,
+          &UpdateDialog::startDownload);
   btnRow->addWidget(updateBtn_);
 
   root->addLayout(btnRow);
@@ -512,7 +516,8 @@ void UpdateDialog::fetchChecksumThenDownload(const ReleaseAsset &asset) {
         UpdateManager::parseSha256ForFile(bytes, asset.name);
     if (expected.isEmpty()) {
       resetUiAfterFailure(
-          QStringLiteral("SHA256SUMS.txt 中未找到 %1 的校验值，已中止自动更新。")
+          QStringLiteral(
+              "SHA256SUMS.txt 中未找到 %1 的校验值，已中止自动更新。")
               .arg(asset.name));
       return;
     }
@@ -573,22 +578,21 @@ void UpdateDialog::downloadAsset(const ReleaseAsset &asset,
             }
           });
 
-  connect(reply, &QNetworkReply::downloadProgress, this,
-          [this, safeName](qint64 received, qint64 total) {
-            if (total > 0) {
-              progressBar_->setRange(0, 100);
-              progressBar_->setValue(
-                  static_cast<int>((received * 100) / total));
-              statusLabel_->setText(QStringLiteral("正在下载 %1：%2 / %3")
-                                        .arg(safeName, formatSizeMb(received),
-                                             formatSizeMb(total)));
-            } else {
-              progressBar_->setRange(0, 0);
-              statusLabel_->setText(
-                  QStringLiteral("正在下载 %1：%2")
-                      .arg(safeName, formatSizeMb(received)));
-            }
-          });
+  connect(
+      reply, &QNetworkReply::downloadProgress, this,
+      [this, safeName](qint64 received, qint64 total) {
+        if (total > 0) {
+          progressBar_->setRange(0, 100);
+          progressBar_->setValue(static_cast<int>((received * 100) / total));
+          statusLabel_->setText(
+              QStringLiteral("正在下载 %1：%2 / %3")
+                  .arg(safeName, formatSizeMb(received), formatSizeMb(total)));
+        } else {
+          progressBar_->setRange(0, 0);
+          statusLabel_->setText(QStringLiteral("正在下载 %1：%2")
+                                    .arg(safeName, formatSizeMb(received)));
+        }
+      });
 
   connect(reply, &QNetworkReply::finished, this,
           [this, reply, safeName, tempDir, targetPath, expectedSha256, out,
@@ -646,16 +650,19 @@ void UpdateDialog::downloadAsset(const ReleaseAsset &asset,
               return;
             }
 #ifdef Q_OS_WIN
- if(safeName.endsWith(QStringLiteral(".exe"),Qt::CaseInsensitive))statusLabel_->setText(QStringLiteral("校验通过，正在启动安装程序原地升级…"));
- const QString failure=launchWindowsUpdate(targetPath,safeName);
-#else
- const QString failure=launchLinuxUpdate(targetPath,safeName);
+            if (safeName.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
+              statusLabel_->setText(
+                  QStringLiteral("校验通过，正在启动安装程序原地升级…"));
 #endif
- if(!failure.isEmpty()){resetUiAfterFailure(failure);return;}
+            const QString failure = launchUpdate(targetPath, safeName);
+            if (!failure.isEmpty()) {
+              resetUiAfterFailure(failure);
+              return;
+            }
 #ifdef Q_OS_WIN
- emit installStartedAndShouldQuit();
+            emit installStartedAndShouldQuit();
 #endif
- close();
+            close();
           });
 }
 

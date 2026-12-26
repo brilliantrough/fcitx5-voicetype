@@ -88,6 +88,12 @@ bool VoiceConfig::unified() const {
 #endif
 }
 
+bool writeConfigFile(const QString &path, const QJsonObject &doc,
+                     QString &error) {
+  const auto data = QJsonDocument(doc).toJson();
+  return writeOwnerOnlyFile(path, data, error);
+}
+
 bool VoiceConfig::save(const QJsonObject &next, QString &failure) {
   failure = error;
   if (!failure.isEmpty())

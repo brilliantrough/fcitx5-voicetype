@@ -13,7 +13,6 @@ struct RecentComparison {
 struct QuickProfileItem {
   QString id;
   QString name;
-  QString protocol;
   QString model;
   bool configured = false;
   bool active = false;

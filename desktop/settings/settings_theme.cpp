@@ -113,7 +113,8 @@ QFrame *makeCard(const QString &title, const QString &subtitle) {
   return card;
 }
 
-QWidget *makeSecretInput(QLineEdit *&edit, const QString &placeholder) {
+QWidget *makeSecretInput(QLineEdit *&edit, const QString &placeholder,
+                         QPushButton **toggleButton) {
   auto *wrap = new QWidget;
   auto *row = new QHBoxLayout(wrap);
   row->setContentsMargins(0, 0, 0, 0);
@@ -122,6 +123,8 @@ QWidget *makeSecretInput(QLineEdit *&edit, const QString &placeholder) {
   edit->setEchoMode(QLineEdit::Password);
   edit->setPlaceholderText(placeholder);
   auto *toggle = new QPushButton("显示");
+  if (toggleButton)
+    *toggleButton = toggle;
   toggle->setObjectName("ghostBtn");
   toggle->setFixedWidth(56);
   toggle->setCursor(Qt::PointingHandCursor);

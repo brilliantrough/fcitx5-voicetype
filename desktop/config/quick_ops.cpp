@@ -85,10 +85,10 @@ QList<QuickProfileItem> readQuickProfiles(const QString &voiceConfigDir) {
       item.id = p["id"].toString().trimmed();
       if (item.id.isEmpty())
         continue;
-      item.protocol = canonicalProtocol(p["protocol"].toString());
       item.name = p["name"].toString().trimmed();
       if (item.name.isEmpty())
-        item.name = protocolShortLabel(item.protocol);
+        item.name =
+            protocolShortLabel(canonicalProtocol(p["protocol"].toString()));
       item.model = p["model"].toString().trimmed();
       item.configured =
           !p["api_key"].toString().trimmed().isEmpty() && !item.model.isEmpty();
@@ -99,9 +99,8 @@ QList<QuickProfileItem> readQuickProfiles(const QString &voiceConfigDir) {
   }
   // Legacy flat ark.json
   QuickProfileItem legacy;
-  legacy.protocol = canonicalProtocol((*obj)["protocol"].toString());
-  legacy.id = legacy.protocol;
-  legacy.name = protocolShortLabel(legacy.protocol);
+  legacy.id = canonicalProtocol((*obj)["protocol"].toString());
+  legacy.name = protocolShortLabel(legacy.id);
   legacy.model = (*obj)["model"].toString().trimmed();
   legacy.configured = !(*obj)["api_key"].toString().trimmed().isEmpty() &&
                       !legacy.model.isEmpty();

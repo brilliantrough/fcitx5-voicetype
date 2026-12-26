@@ -5,8 +5,8 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 namespace vt {
-QString launchLinuxUpdate(const QString &downloadedFilePath,
-                          const QString &safeName) {
+QString launchUpdate(const QString &downloadedFilePath,
+                     const QString &safeName) {
   const QString workDir = QFileInfo(downloadedFilePath).absolutePath();
   auto fail = [&](const QString &msg) {
     QDir(workDir).removeRecursively();

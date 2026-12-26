@@ -1,7 +1,6 @@
 #include "config/secure_io.h"
 #include "config/voice_config.h"
 #include <QDir>
-#include <QJsonDocument>
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <fcntl.h>
@@ -80,10 +79,4 @@ QJsonObject readConfigFile(const QString &path, QString &error) {
     return {};
   error.clear();
   return parseConfig(data, error);
-}
-
-bool writeConfigFile(const QString &path, const QJsonObject &doc,
-                     QString &error) {
-  const auto data = QJsonDocument(doc).toJson();
-  return writeOwnerOnlyFile(path, data, error);
 }

@@ -1,3 +1,4 @@
+#include "config/voice_config.h"
 #include "linux/bar/bar_position.h"
 #include "test_env.h"
 #include "ui/quick_menu_panel.h"
@@ -17,10 +18,13 @@ int main(int argc, char **argv) {
     qFatal("Cannot create isolated theme directory");
   SkinStore store(settings, dir.path());
   SkinPicker picker(themes);
-  picker.reload(settings.value("skin").toString());
+  VoiceConfig config(dir.path());
+  picker.reload(config.skin(settings));
   QObject::connect(&picker, &SkinPicker::skinSelected, &store,
                    [&](const QString &id) {
-                     settings.setValue("skin", id);
+                     QString error;
+                     if (!config.setUi(settings, "skin", id, error))
+                       qFatal("Skin selection could not be persisted");
                      store.reload();
                    });
   auto *list = picker.findChild<QListWidget *>();
@@ -117,8 +121,7 @@ int main(int argc, char **argv) {
 
   QWidget host;
   vt::QuickMenuPanel card(
-      host,
-      {true, true, false, {{"a", "name", "test", "m", true, true}}, "test"});
+      host, {true, true, false, {{"a", "name", "m", true, true}}, "test"});
   if (card.isWindow())
     qFatal("Menu must be a child");
   for (auto *button : card.findChildren<QPushButton *>())

@@ -4,8 +4,8 @@
 #include <QProcess>
 #include <QSaveFile>
 namespace vt {
-QString launchWindowsUpdate(const QString &downloadedFilePath,
-                            const QString &safeName) {
+QString launchUpdate(const QString &downloadedFilePath,
+                     const QString &safeName) {
   if (safeName.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
     const QStringList args = {QStringLiteral("/SILENT"),
                               QStringLiteral("/CLOSEAPPLICATIONS"),
