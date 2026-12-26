@@ -11,3 +11,7 @@ void notifyFcitxReload() {
   msg << QStringLiteral("voicetype");
   QDBusConnection::sessionBus().call(msg, QDBus::Block, 500);
 }
+QString platformStatus(bool online) {
+  return online ? "● 插件已连接" : "○ 插件未连接（仍可编辑配置）";
+}
+bool prepareSkinDirectory(VoiceConfig &, QString &) { return true; }

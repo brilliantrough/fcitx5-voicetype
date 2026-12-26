@@ -1,6 +1,7 @@
 #pragma once
 
 #include "settings/settings_dialog.h"
+#include "updater/updater.h"
 #include "ui/skin_picker.h"
 #include "win_hotkey.h"
 #include "win_injector.h"

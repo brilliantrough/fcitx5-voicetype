@@ -56,3 +56,10 @@ QStringList captureAudioDevices() {
   }
   return names;
 }
+QString platformStatus(bool online) {
+  return online ? "● 语音输入就绪" : "○ 请检查语音配置";
+}
+bool prepareSkinDirectory(VoiceConfig &source, QString &error) {
+  return !source.root.isEmpty() ||
+         source.save(QJsonObject{{"schema_version", 1}}, error);
+}
