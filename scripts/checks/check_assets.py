@@ -16,10 +16,10 @@ ANCHOR_FILES = ('AGENTS.md', 'README.md', 'DESIGN.md', '.github/workflows/ci.yml
                 'scripts/package-win.ps1', 'scripts/checks/check_assets.py',
                 'scripts/checks/check_architecture.py', 'themes/classic.json',
                 'themes/jade.json', 'themes/mist.json')
-CPP = ('.cpp', '.cc', '.h', '.hpp', '.cxx', '.inl')
-TRACKED_RULES = {'src': ('.rs',), 'linux': CPP, 'include': CPP, 'desktop': CPP, 'cmake': ('.cmake',),
+CPP = ('.c', '.cpp', '.cc', '.h', '.hpp', '.cxx', '.inl')
+TRACKED_RULES = {'src': ('.rs',), 'linux': CPP + ('.service', '.conf'), 'include': CPP, 'desktop': CPP, 'cmake': ('.cmake',),
                  'windows': CPP + ('.rc', '.in', '.ps1', '.iss', '.ico'),
-                 'scripts': CPP + ('.py', '.ps1', '.sh'), 'themes': ('.json',)}
+                 'tests': CPP + ('.py', '.sh'), 'scripts': CPP + ('.py', '.ps1', '.sh'), 'themes': ('.json',)}
 
 
 def git(root, *args):
@@ -35,7 +35,8 @@ def check(root):
     if not (root / '.git').exists():
         raise SystemExit('缺少 .git，无法检查索引和敏感文件名')
     required = set(ANCHOR_FILES)
-    required.update(p.name for p in root.iterdir() if p.suffix in CPP)
+    if (root / 'wordbook.h').exists() or any((root / 'desktop').rglob('wordbook.h')):
+        raise SystemExit('请移除旧 wordbook.h')
     for folder, suffixes in TRACKED_RULES.items():
         matches = {p.relative_to(root).as_posix() for p in (root / folder).rglob('*')
                    if p.is_file() and p.suffix.casefold() in suffixes}

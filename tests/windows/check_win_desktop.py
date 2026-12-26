@@ -1,6 +1,6 @@
 """Session 1 real-desktop loopback verification for voicetype-win-fixture.exe.
 
-Must run inside an unlocked interactive Windows desktop session (Session != 0).
+Must run inside an unlocked interactive Windows desktop session (Session 1).
 Uses 127.0.0.1 loopback ASR/Polish servers and an isolated vt-offline-* config dir;
 never touches user config or makes paid API calls.
 """
@@ -74,7 +74,7 @@ def check_session_1():
     kernel32 = ctypes.windll.kernel32
     sid = wintypes.DWORD(0)
     ok = kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(sid))
-    require(ok and sid.value != 0, f'Must run in interactive Session != 0, got session={sid.value}')
+    require(ok and sid.value == 1, f'Must run in interactive Session 1, got session={sid.value}')
     out = subprocess.check_output(
         ['pwsh', '-NoProfile', '-Command', '(Get-Process LogonUI -ErrorAction SilentlyContinue).Count'],
         text=True,
@@ -449,10 +449,24 @@ def main():
                 menu_ex = user32.GetWindowLongW(r_menu['menuHwnd'], GWL_EXSTYLE)
                 require((menu_ex & WS_EX_NOACTIVATE) != 0, f'menu missing WS_EX_NOACTIVATE: 0x{menu_ex:x}')
                 require(user32.GetForegroundWindow() == win_app.win_a, f'menu stole focus: {r_menu}')
-                pipe_request({'cmd': 'menu'})  # close menu
+                # Address only the fixture HWND. Qt routes client coordinates to the child button.
+                hwnd = r_menu['menuHwnd']
+                activate = user32.SendMessageW(hwnd, 0x0021, hwnd, (0x0201 << 16) | 1)
+                require(activate == 3, f'WM_MOUSEACTIVATE did not return MA_NOACTIVATE: {activate}')
+                target = pipe_request({'cmd': 'status'})
+                point = target['toggleX'] | (target['toggleY'] << 16)
+                for msg, buttons in ((0x0200, 0), (0x0201, 1), (0x0202, 0)):
+                    require(user32.PostMessageW(hwnd, msg, buttons, point), 'menu mouse event failed')
+                wait_for(lambda: not pipe_request({'cmd': 'status'})['menu'], desc='menu action')
+                clicked = pipe_request({'cmd': 'status'})
+                require(clicked['menuActions'] == target['menuActions'] + 1,
+                        f'expected exactly one wordbook action: {clicked}')
+                cfg = json.loads((root / 'VoiceType/config.json').read_text(encoding='utf-8'))
+                require(cfg['corrections']['enabled'] is True, 'wordbook action not applied')
+                require(user32.GetForegroundWindow() == win_app.win_a, 'menu click stole focus')
                 r_move = pipe_request({'cmd': 'move', 'x': 240, 'y': 200})
                 require(user32.GetForegroundWindow() == win_app.win_a, f'drag stole focus: {r_move}')
-                print('PASS T1: WS_EX_NOACTIVATE|WS_EX_TOPMOST verified + no focus steal on show/menu/drag')
+                print('PASS T1: WS_EX_NOACTIVATE|WS_EX_TOPMOST verified + MA_NOACTIVATE + one child click without focus steal on show/menu/drag')
 
                 # T2: Password field refusal + same-window positive Unicode injection
                 win_app.focus_control(win_app.win_a, win_app.edit_pwd)

@@ -72,6 +72,7 @@ private:
   bool dragging_ = false, ready_ = false;
 #ifdef VOICETYPE_FIXTURE
   int deliveries_ = 0;
+  int menuActions_ = 0;
 #endif
   SessionController controller_{*this};
   std::unique_ptr<WinHotkeyHook> hook_;

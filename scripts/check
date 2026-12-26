@@ -10,11 +10,11 @@ export CARGO_NET_OFFLINE=true
 printf '%s\n' '== Source and static checks =='
 python3 -I scripts/checks/check_assets.py --self-test
 python3 -I scripts/checks/check_architecture.py --self-test
-shellcheck scripts/check scripts/check-input scripts/package-linux.sh
+shellcheck scripts/check scripts/check-input tests/linux/check_input.sh scripts/package-linux.sh
 if command -v pyflakes3 >/dev/null; then
-    pyflakes3 scripts scripts/install
+    pyflakes3 scripts scripts/install tests
 else
-    pyflakes scripts scripts/install
+    pyflakes scripts scripts/install tests
 fi
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -28,7 +28,7 @@ printf '%s\n' '== Release plugin and Wayland bar =='
 unset CARGO_BUILD_TARGET
 cmake -B build/check -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOICETYPE_BAR=ON \
     -DCMAKE_CXX_FLAGS='-Wall -Wextra -Werror'
-cmake --build build/check --target all check-skins
+cmake --build build/check --target all test_skins test_updater test_settings_unified test_settings_linux_legacy
 for file in build/check/libvoicetype.so build/check/voicetype-bar; do
     if grep -aFq VT_OFFLINE_FIXTURE "$file"; then
         echo "Unexpected fixture in $file" >&2
@@ -37,6 +37,8 @@ for file in build/check/libvoicetype.so build/check/voicetype-bar; do
         [ "$?" -eq 1 ] || exit 1
     fi
 done
-QT_QPA_PLATFORM=offscreen build/check/check-skins
-python3 -I -B -O scripts/check-install.py
+for test in test_skins test_updater test_settings_unified test_settings_linux_legacy; do
+    QT_QPA_PLATFORM=offscreen "build/check/$test"
+done
+python3 -I -B -O tests/linux/check_install.py
 printf '%s\n' 'PASS: offline checks' 'SKIP: real microphone, paid services, desktop interaction and human review'

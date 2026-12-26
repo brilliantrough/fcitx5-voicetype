@@ -85,7 +85,7 @@ hold Alt_R ──► fcitx5 module (C++) ──► Rust core: microphone ──�
                      └──── partial text → preedit, final text → commit ◄─┘
 ```
 
-- **C++ module** (`fcitx5/voicetype.cpp`, ~300 lines with the header): watches the push-to-talk key, shows partials as preedit, commits the final text, exposes the settings to `fcitx5-configtool`.
+- **C++ module** (`linux/fcitx5/voicetype.cpp`): watches the push-to-talk key, shows partials as preedit, commits the final text, exposes the settings to `fcitx5-configtool`.
 - **Rust core** (`src/`, ~700 lines, static library): captures the microphone with `cpal`, resamples to 16 kHz, and speaks the VolcEngine v3 streaming protocol (two-pass recognition, punctuation, ITN, hotwords, context).
 
 ## Install
@@ -185,6 +185,8 @@ Errors (no key, no microphone, network) are shown for a few seconds next to the 
 
 ## Development
 
+Rust 核心通过 `include/voicetype/core_api.h` 供双端调用。`desktop/config/` 只依赖 Qt Core，`desktop/ui/`、`desktop/settings/`、`desktop/updater/` 共享桌面逻辑。安全文件、设置平台钩子和更新启动器分别由 `linux/platform/` 与 `windows/platform/` 实现。
+
 在仓库根目录运行 `scripts/check`。[CI](.github/workflows/ci.yml) 对 `desktop`、`master` 的推送和所有 PR 运行同一命令。除插件构建依赖外，还需要 Qt 6.5+、Qt 6 版 LayerShellQt、Fcitx5、D-Bus 工具、系统 Python 的 GI 和 websockets（含同步服务端）、ShellCheck 和 Pyflakes。Ubuntu 26.04 的包名见 CI。
 
 ```sh
@@ -194,10 +196,11 @@ scripts/check          # 离线；不安装，不重启桌面输入法
 
 | 检查 | 能发现的问题 |
 | --- | --- |
-| `scripts/checks/check_assets.py` | 关键文件缺失或没入库、误收个人配置或录音。比如新增的 `src/*.rs` 完整暂存后通过，只做 `git add -N` 会失败；强制暂存 `ark.json` 也会失败。按路径检查，不扫描文件内容；无 Git 的源码包跳过索引检查。 |
+| `python3 -I scripts/checks/check_architecture.py --self-test` | 解析续行、注释和字面量，核对仓内头文件路径，拒绝宏包含、跨目录回退和分层违规。检查 Cargo、CMake、Inno Setup 版本和 Windows 清单模板。 |
+| `python3 -I scripts/checks/check_assets.py --self-test` | 关键文件缺失或没入库、误收个人配置或录音。比如新增的 `src/*.rs` 完整暂存后通过，只做 `git add -N` 会失败；强制暂存 `ark.json` 也会失败。按路径检查，不扫描文件内容；需要 Git 工作区。 |
 | ShellCheck、Pyflakes、rustfmt、Clippy、Release 构建 | 脚本、Rust 和 C++ 编译警告、插件链接错误。`build/check` 同时构建插件和悬浮条，不改变常规构建的默认选项。 |
-| `QT_QPA_PLATFORM=offscreen build/check/check-skins` | 检查双屏拖动坐标、内置皮肤、点击区域、自定义布局、选择持久化、重载和损坏回退。不启动桌面或录音。 |
-| `python3 -I -B -O scripts/check-install.py` | 在临时目录验证预览、安装、重复执行、升级、回滚、卸载和配置迁移。模拟提权、桌面重载与服务控制，不操作真实系统。 |
+| `tests/desktop/` 离屏测试 | `test_skins` 检查双屏、皮肤与菜单；`test_updater` 检查版本、附件和校验和解析；`test_settings_unified` 检查配置快照与导入导出。Linux 另跑 `test_settings_linux_legacy`，Windows 另跑 `test_win_preview`。 |
+| `python3 -I -B -O tests/linux/check_install.py` | 在临时目录验证预览、安装、重复执行、升级、回滚、卸载和配置迁移。模拟提权、桌面重载与服务控制，不操作真实系统。 |
 | `cargo test --locked` | 预录、重采样、协议和断连、本地纠错、超时、润色响应格式和数字序列。 |
 | `scripts/check-input` | 私有 D-Bus 上的真实 Fcitx5 配合假核心，检查按键拦截、焦点、敏感输入、取消、跳过、超时、回退和提交次数。 |
 | `scripts/check-input --core` | 只加载本次 Cargo 报告且带离线标记的 Rust 库，停用采集，只连接本机模拟语音和润色服务。检查跨语言传参、请求次数、全量词对、停用后不发送、原文对比、回退和上屏。 |
@@ -247,8 +250,10 @@ Windows 11 端（`windows/`）以独立无焦点置顶悬浮条 + 系统托盘�
 cargo fetch --locked                                        # 首次拉取锁定依赖
 pwsh -NoProfile -File scripts/check-win.ps1                 # 全量 Windows 离线门禁 + Release 构建
 pwsh -NoProfile -File scripts/package-win.ps1               # 打包 dist\ 下的 setup.exe、portable.zip 与 SHA256SUMS.txt（支持 -SignCertPfx / -SignCertThumbprint）
-python -B -O scripts/check_win_desktop.py build-win-fixture\Release\voicetype-win-fixture.exe  # 需在已解锁 Session 1 桌面运行
+python -B -O tests/windows/check_win_desktop.py build-win-fixture\Release\voicetype-win-fixture.exe  # 需在已解锁 Session 1 桌面运行
 ```
+
+离线门禁检查两种 EXE 的 `RT_MANIFEST #1` 版本、`PerMonitorV2`、`asInvoker` 与夹具隔离。桌面环回前将 Qt 的 `bin` 加入 `PATH`，确认没有听写，且剪贴板内容可丢弃。T1 检查快捷菜单子按钮单次触发且不抢焦点；T4 会暂时改写剪贴板，遇到非文本格式时拒绝执行。
 
 使用 `pwsh -NoProfile -File scripts/install-win.ps1` 即可将 Release 构建安装至 `%LOCALAPPDATA%\Programs\VoiceType\`、创建开始菜单与桌面快捷方式并在 Session 1 交互桌面直接启动（自动保留 `%LOCALAPPDATA%\VoiceType\config.json`，并拒绝安装含 `VT_OFFLINE_FIXTURE` 的构建）。`scripts/package-win.ps1` 产出同路径每用户 Inno Setup 6 安装包（`PrivilegesRequired=lowest`、免 UAC）与自带 Qt/MSVC 运行时的便携压缩包。
 

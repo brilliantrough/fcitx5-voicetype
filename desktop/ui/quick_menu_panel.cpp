@@ -67,6 +67,7 @@ QuickMenuPanel::QuickMenuPanel(QWidget &host, const QuickMenuState &state)
   const bool wbOn = wbState.value_or(false);
   auto *wbRow = addToggleMenuRow(
       "本地错词本", wbOn, !wbState ? "配置异常" : (wbOn ? "已开启" : "已关闭"));
+  wbRow->setObjectName("wordBookToggle");
   connect(wbRow, &QPushButton::clicked, this,
           &QuickMenuPanel::wordBookRequested);
   // Quick polish instance switcher

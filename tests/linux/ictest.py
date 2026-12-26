@@ -3,7 +3,7 @@
 DBus frontend, holds the hotkey for N seconds (speak into the microphone!),
 releases it, and prints the preedit/commit signals fcitx5 sends back.
 
-    python3 scripts/ictest.py [seconds=4] [keysym=Alt_R]
+    python3 tests/linux/ictest.py [seconds=4] [keysym=Alt_R]
 """
 import sys, time
 import gi

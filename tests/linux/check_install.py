@@ -13,7 +13,7 @@ from types import ModuleType
 from typing import Any
 from unittest.mock import Mock
 
-SCRIPTS = Path(__file__).resolve().parent
+SCRIPTS = Path(__file__).resolve().parents[2] / 'scripts'
 
 
 class InstallTest(unittest.TestCase):

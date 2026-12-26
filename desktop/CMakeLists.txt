@@ -17,5 +17,14 @@ target_link_libraries(voicetype-desktop PUBLIC voicetype-config Qt6::Widgets Qt6
 qt_add_resources(voicetype-desktop "skins" PREFIX "/" BASE "${CMAKE_SOURCE_DIR}"
     FILES "${CMAKE_SOURCE_DIR}/themes/classic.json" "${CMAKE_SOURCE_DIR}/themes/jade.json"
           "${CMAKE_SOURCE_DIR}/themes/mist.json")
-add_executable(check-skins EXCLUDE_FROM_ALL ../scripts/check-skins.cpp)
-target_link_libraries(check-skins PRIVATE voicetype-desktop)
+
+set(desktop_tests test_skins test_updater test_settings_unified)
+if(WIN32)
+    list(APPEND desktop_tests test_win_preview)
+else()
+    list(APPEND desktop_tests test_settings_linux_legacy)
+endif()
+foreach(test IN LISTS desktop_tests)
+    add_executable(${test} EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tests/desktop/${test}.cpp")
+    target_link_libraries(${test} PRIVATE voicetype-desktop)
+endforeach()

@@ -7,6 +7,9 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
+#ifdef VOICETYPE_FIXTURE
+#include <QPushButton>
+#endif
 #include <QVBoxLayout>
 #include <algorithm>
 #include <stdexcept>
@@ -418,6 +421,9 @@ void WinBar::toggleMenu() {
     togglePolish();
   });
   connect(card, &QuickMenuPanel::wordBookRequested, this, [this, book] {
+#ifdef VOICETYPE_FIXTURE
+    ++menuActions_;
+#endif
     menu_.hide();
     if (!book)
       return openSettings(SettingsDialog::WordBookPage);
@@ -574,6 +580,7 @@ QJsonObject WinBar::control(const QJsonObject &request) {
       {"mode", view_.mode},
       {"error", failure_},
       {"deliveries", deliveries_},
+      {"menuActions", menuActions_},
       {"summary", recent_.summary},
       {"menu", menu_.isVisible()},
       {"ready", ready_},
@@ -585,6 +592,14 @@ QJsonObject WinBar::control(const QJsonObject &request) {
       {"previewPosition", previewPosition_},
       {"foreground",
        qint64(reinterpret_cast<uintptr_t>(GetForegroundWindow()))}};
+  if (menu_.isVisible()) {
+    auto *button = menu_.findChild<QPushButton *>("wordBookToggle");
+    if (button && button->isVisible()) {
+      const auto pt = button->mapTo(&menu_, button->rect().center());
+      reply["toggleX"] = qRound(pt.x() * menu_.devicePixelRatioF());
+      reply["toggleY"] = qRound(pt.y() * menu_.devicePixelRatioF());
+    }
+  }
   if (cmd == "focus") {
     const auto target = focus();
     reply["focusError"] = QString::fromStdString(target.error);
