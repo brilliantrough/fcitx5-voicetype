@@ -14,6 +14,10 @@ CORE = set('''QByteArray QChar QCoreApplication QDateTime QDir QDirIterator QFil
 QFileInfo QHash QIODevice QJsonArray QJsonDocument QJsonObject QJsonParseError QJsonValue QList
 QMap QMetaType QObject QPair QRegularExpression QSaveFile QSet QSettings QStandardPaths
 QString QStringList QStringView QTextStream QUrl QVariant QVector QtGlobal'''.lower().split())
+WIN32_HEADERS = {
+    'windows.h', 'dwmapi.h', 'mmdeviceapi.h', 'uiautomation.h', 'aclapi.h', 'shellscalingapi.h',
+    'functiondiscoverykeys_devpkey.h', 'wrl/client.h', 'objbase.h', 'ole2.h', 'shellapi.h', 'winuser.h',
+}
 
 
 def includes(source):
@@ -57,6 +61,8 @@ def check_header(root, src, name, headers):
         raise ValueError('config -> UI: ' + name)
     if file.startswith('windows/') and (fcitx or any(t.startswith(('linux/', 'desktop/config/fcitx_ini.h')) for t in targets)):
         raise ValueError('windows -> linux: ' + name)
+    if file.startswith('linux/') and (key in WIN32_HEADERS or any(t.startswith('windows/') for t in targets)):
+        raise ValueError('linux -> windows: ' + name)
     if file.startswith('linux/fcitx5/') and (qt or any(t.startswith('desktop/') for t in targets)):
         raise ValueError('plugin -> Qt: ' + name)
 
@@ -117,6 +123,10 @@ def self_test(root):
                        ('desktop/updater/updater.cpp', '#include "../../linux/bar/bar.h"'),
                        ('windows/win_secfile.h', '#include <fcitx/core.h>'),
                        ('windows/win_secfile.h', '#include "bar.h"'),
+                       ('linux/bar/bar.h', '#include <windows.h>'),
+                       ('linux/bar/bar.h', '#include <WRL/client.h>'),
+                       ('linux/bar/bar.h', '#include "win_secfile.h"'),
+                       ('linux/bar/bar.h', '#include "windows/win_secfile.h"'),
                        ('linux/fcitx5/test.cpp', '#include <QString>'),
                        ('include/voicetype/core_api.h', '#include <vector>'),
                        ('desktop/updater/updater.cpp', '#define VOICETYPE_VERSION "1.0.0"'),

@@ -317,6 +317,18 @@ def main():
     session_id = check_session_1()
     print(f'SESSION_ID={session_id} DESKTOP=UNLOCKED')
 
+    # PostMessageW must use the same physical client coordinates as the fixture.
+    user32 = ctypes.windll.user32
+    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+    per_monitor_v2 = ctypes.c_void_p(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    if not user32.SetProcessDpiAwarenessContext(per_monitor_v2):
+        # A manifest can already have set the process context.
+        user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        require(user32.AreDpiAwarenessContextsEqual(user32.GetThreadDpiAwarenessContext(), per_monitor_v2),
+                'Desktop test requires PerMonitorV2 DPI awareness')
+
     root = Path(tempfile.mkdtemp(prefix='vt-offline-desktop-'))
     asr_calls = []
     polish_calls = []
@@ -348,7 +360,6 @@ def main():
             except OSError:
                 pass
 
-    user32 = ctypes.windll.user32
     win_app = Win32TestApp()
     proc = None
     try:
