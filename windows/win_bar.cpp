@@ -8,26 +8,11 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
-#include <shellscalingapi.h>
 #include <stdexcept>
 
 namespace vt {
 namespace {
 constexpr UINT hookMessage = WM_APP + 73;
-
-RECT workArea(HMONITOR display) {
-  MONITORINFO info{};
-  info.cbSize = sizeof(info);
-  GetMonitorInfoW(display, &info);
-  return info.rcWork;
-}
-
-// Win32 cursor and monitor bounds are physical pixels; Qt layout is logical.
-LONG pixels(int logical, HMONITOR display) {
-  UINT x = 96, y = 96;
-  GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &x, &y);
-  return MulDiv(logical, static_cast<int>(x), 96);
-}
 
 QIcon trayIcon(bool recording, bool failed) {
   QPixmap image(64, 64);
@@ -55,43 +40,6 @@ QIcon trayIcon(bool recording, bool failed) {
 }
 } // namespace
 
-FloatingWindow::FloatingWindow()
-    : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
-                           Qt::Tool | Qt::WindowDoesNotAcceptFocus) {
-  setAttribute(Qt::WA_ShowWithoutActivating);
-  setAttribute(Qt::WA_TranslucentBackground);
-  winId();
-  const auto style = GetWindowLongPtrW(handle(), GWL_EXSTYLE);
-  SetWindowLongPtrW(handle(), GWL_EXSTYLE,
-                    style | WS_EX_NOACTIVATE | WS_EX_TOPMOST |
-                        WS_EX_TOOLWINDOW);
-  if (!SetWindowPos(handle(), HWND_TOPMOST, 0, 0, 0, 0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE |
-                        SWP_FRAMECHANGED) ||
-      !(GetWindowLongPtrW(handle(), GWL_EXSTYLE) & WS_EX_NOACTIVATE))
-    throw std::runtime_error("无法创建无焦点悬浮窗口");
-}
-
-bool FloatingWindow::nativeEvent(const QByteArray &type, void *message,
-                                 qintptr *result) {
-  if (static_cast<MSG *>(message)->message == WM_MOUSEACTIVATE) {
-    *result = MA_NOACTIVATE;
-    return true;
-  }
-  return QWidget::nativeEvent(type, message, result);
-}
-
-void FloatingWindow::place(POINT origin, HMONITOR display) {
-  const auto area = workArea(display);
-  const LONG x =
-      std::clamp(origin.x, area.left,
-                 std::max(area.left, area.right - pixels(width(), display)));
-  const LONG y =
-      std::clamp(origin.y, area.top,
-                 std::max(area.top, area.bottom - pixels(height(), display)));
-  SetWindowPos(handle(), HWND_TOPMOST, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE);
-}
-
 WinBar::WinBar(const QString &dir)
     : WinPlatform(nullptr), dir_(dir), picker_(prefs_, dir + "/themes"),
       updater_(prefs_, this) {
@@ -117,6 +65,8 @@ WinBar::WinBar(const QString &dir)
     if (reason == QSystemTrayIcon::Trigger) {
       menu_.hide();
       setVisible(!isVisible());
+      if (preview_.isVisible())
+        preview_.reposition(handle(), isVisible());
     }
   });
   connect(&updater_, &UpdateManager::updateAvailable, this,
@@ -168,16 +118,20 @@ WinBar::~WinBar() {
 void WinBar::reload() {
   const VoiceConfig config(dir_);
   const auto general = config.root["general"].toObject();
-  const auto key = VoiceConfig::hotkey(general["hotkey"].toString("F8"));
+  const auto hotkeyText = general["hotkey"].toString("F8").trimmed();
+  const auto key = VoiceConfig::hotkey(hotkeyText);
   const auto mode = general["injection_mode"].toString("unicode");
+  const auto previewPos =
+      config.root["ui"].toObject()["preview_position"].toString("bar");
   failure_.clear();
   view_.notice.clear();
   if (!config.error.isEmpty() || !key ||
-      (mode != "unicode" && mode != "clipboard")) {
+      (mode != "unicode" && mode != "clipboard") ||
+      !VoiceConfig::validPreviewPosition(previewPos)) {
     hook_.reset();
     controller_.reload({}, false);
     ready_ = false;
-    showFailure(config.error.isEmpty() ? "请检查快捷键与文本输入方式"
+    showFailure(config.error.isEmpty() ? "请检查快捷键、输入方式与实时预览设置"
                                        : config.error);
     return;
   }
@@ -193,6 +147,10 @@ void WinBar::reload() {
     }
   }
   clipboard = mode == "clipboard";
+  previewPosition_ = previewPos;
+  captureAnchor = previewPosition_ == "caret";
+  preview_.setPosition(parsePreviewPosition(previewPosition_.toStdString()));
+  preview_.setHotkeyLabel(hotkeyText);
   ready_ = controller_.reload(general["audio_device"].toString().toStdString(),
                               general["audio_pre_roll"].toBool());
   picker_.reload();
@@ -212,14 +170,17 @@ void WinBar::wake(bool settings) {
 void WinBar::restorePosition() {
   const auto defaultDisplay =
       MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-  const auto area = workArea(defaultDisplay);
+  const auto area = monitorWorkArea(defaultDisplay);
   const auto point =
       prefs_
-          .value("position", QPoint((area.left + area.right) / 2 - 80,
-                                    area.bottom - pixels(116, defaultDisplay)))
+          .value("position",
+                 QPoint((area.left + area.right) / 2 - 80,
+                        area.bottom - monitorPixels(116, defaultDisplay)))
           .toPoint();
   POINT origin{point.x(), point.y()};
   place(origin, MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST));
+  if (preview_.isVisible())
+    preview_.reposition(handle(), isVisible());
 }
 
 void WinBar::refresh() {
@@ -233,8 +194,11 @@ void WinBar::refresh() {
         view_.profileLabel = QString(profile.name).remove("（默认）");
   row_ = picker_.current().layout(view_);
   setFixedSize(row_.size);
+  preview_.setSkin(picker_.current());
   if (!dragging_)
     restorePosition();
+  else if (preview_.isVisible())
+    preview_.reposition(handle(), isVisible());
   const bool recording = view_.mode == "recording";
   tray_.setIcon(trayIcon(recording, !failure_.isEmpty()));
   tray_.setToolTip(failure_.isEmpty()
@@ -277,6 +241,7 @@ void WinBar::changed(HookMode mode) {
   notice_.stop();
   failure_.clear();
   view_.notice.clear();
+  const bool wasIdle = view_.mode == "idle" || view_.mode == "offline";
   const bool recording =
       mode == HookMode::Holding || mode == HookMode::Continuous;
   view_.mode = recording                     ? "recording"
@@ -291,7 +256,26 @@ void WinBar::changed(HookMode mode) {
   } else if (!recording) {
     clock_.stop();
   }
+  if (mode == HookMode::Idle) {
+    previewText_.clear();
+    preview_.clearAndHide();
+    preview_.setAnchor({});
+  } else if (recording && wasIdle) {
+    previewText_.clear();
+  }
   refresh();
+  if (mode != HookMode::Idle)
+    preview_.showState(view_.mode, previewText_, handle(), isVisible());
+}
+
+void WinBar::preview(const std::string &text) {
+  previewText_ = QString::fromStdString(text);
+  if (controller_.mode() != HookMode::Idle)
+    preview_.showState(view_.mode, previewText_, handle(), isVisible());
+}
+
+void WinBar::sessionAnchor(const AnchorRect &anchor) {
+  preview_.setAnchor(anchor);
 }
 
 void WinBar::level(int value) {
@@ -347,6 +331,18 @@ void WinBar::selectProfile(const QuickProfileItem &profile) {
   refresh();
 }
 
+void WinBar::selectPreviewPosition(const QString &mode) {
+  VoiceConfig config(dir_);
+  QString problem;
+  if (!config.setUi(prefs_, "preview_position", mode, problem))
+    return showFailure(problem);
+  previewPosition_ = mode;
+  captureAnchor = previewPosition_ == "caret";
+  preview_.setPosition(parsePreviewPosition(previewPosition_.toStdString()));
+  if (controller_.mode() != HookMode::Idle)
+    preview_.showState(view_.mode, previewText_, handle(), isVisible());
+}
+
 void WinBar::togglePolish() {
   if (!view_.polish) {
     const auto profiles = SettingsDialog::readQuickProfiles(dir_);
@@ -365,6 +361,8 @@ void WinBar::populateTray() {
   trayMenu_.addAction(isVisible() ? "隐藏悬浮条" : "显示悬浮条", this, [this] {
     menu_.hide();
     setVisible(!isVisible());
+    if (preview_.isVisible())
+      preview_.reposition(handle(), isVisible());
   });
   auto *polish = trayMenu_.addAction("AI 润色", this, &WinBar::togglePolish);
   polish->setCheckable(true);
@@ -379,6 +377,20 @@ void WinBar::populateTray() {
   if (profiles->isEmpty())
     profiles->addAction("配置实例…", this,
                         [this] { openSettings(SettingsDialog::PolishPage); });
+  auto *previewMenu = trayMenu_.addMenu("实时预览字幕");
+  for (const auto &[label, key] :
+       std::initializer_list<std::pair<const char *, const char *>>{
+           {"紧贴悬浮条（角落自动展开）", "bar"},
+           {"屏幕底部居中（字幕条）", "bottom"},
+           {"跟随输入框/光标（自动回退）", "caret"},
+           {"关闭实时预览", "off"}}) {
+    const QString mode = QString::fromLatin1(key);
+    auto *action = previewMenu->addAction(
+        QString::fromUtf8(label), this,
+        [this, mode] { selectPreviewPosition(mode); });
+    action->setCheckable(true);
+    action->setChecked(previewPosition_ == mode);
+  }
   trayMenu_.addSeparator();
   trayMenu_.addAction("检查更新…", this,
                       [this] { updater_.checkForUpdates(false); });
@@ -457,9 +469,9 @@ void WinBar::toggleMenu() {
   RECT bar{};
   GetWindowRect(handle(), &bar);
   const auto display = MonitorFromWindow(handle(), MONITOR_DEFAULTTONEAREST);
-  const LONG above = bar.top - pixels(menu_.height() + 8, display);
-  menu_.place({bar.left, above < workArea(display).top
-                             ? bar.bottom + pixels(8, display)
+  const LONG above = bar.top - monitorPixels(menu_.height() + 8, display);
+  menu_.place({bar.left, above < monitorWorkArea(display).top
+                             ? bar.bottom + monitorPixels(8, display)
                              : above},
               display);
   menu_.show();
@@ -494,9 +506,11 @@ void WinBar::mousePressEvent(QMouseEvent *e) {
 
 void WinBar::drag(POINT cursor) {
   const auto display = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-  place({cursor.x - pixels(press_.x(), display),
-         cursor.y - pixels(press_.y(), display)},
+  place({cursor.x - monitorPixels(press_.x(), display),
+         cursor.y - monitorPixels(press_.y(), display)},
         display);
+  if (preview_.isVisible())
+    preview_.reposition(handle(), isVisible());
 }
 
 void WinBar::mouseMoveEvent(QMouseEvent *e) {
@@ -506,8 +520,8 @@ void WinBar::mouseMoveEvent(QMouseEvent *e) {
   GetCursorPos(&cursor);
   if (!dragging_ &&
       std::abs(cursor.x - start_.x) + std::abs(cursor.y - start_.y) <
-          pixels(QApplication::startDragDistance(),
-                 MonitorFromWindow(handle(), MONITOR_DEFAULTTONEAREST)))
+          monitorPixels(QApplication::startDragDistance(),
+                        MonitorFromWindow(handle(), MONITOR_DEFAULTTONEAREST)))
     return;
   dragging_ = true;
   menu_.hide();
@@ -589,6 +603,10 @@ QJsonObject WinBar::control(const QJsonObject &request) {
       {"ready", ready_},
       {"hwnd", qint64(reinterpret_cast<uintptr_t>(handle()))},
       {"menuHwnd", qint64(reinterpret_cast<uintptr_t>(menu_.handle()))},
+      {"previewHwnd", qint64(reinterpret_cast<uintptr_t>(preview_.handle()))},
+      {"previewVisible", preview_.isVisible()},
+      {"previewText", preview_.text()},
+      {"previewPosition", previewPosition_},
       {"foreground",
        qint64(reinterpret_cast<uintptr_t>(GetForegroundWindow()))}};
   if (cmd == "focus") {

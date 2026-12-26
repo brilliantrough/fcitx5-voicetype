@@ -52,7 +52,7 @@ void SessionController::start(Target target, HookMode mode) {
     return reject(error);
   if (!mic_ || !vt_has_asr_config(nullptr, nullptr))
     return reject("请检查 VoiceType 配置和语音密钥");
-  const auto current = host_.focus();
+  const auto current = host_.focus(true);
   if (auto error = refusal(current); !error.empty())
     return reject(error);
   if (current != target)
@@ -63,6 +63,7 @@ void SessionController::start(Target target, HookMode mode) {
   session_ = vt_session_start(&config, callback, &context_);
   if (!session_)
     return reject("无法启动听写");
+  host_.sessionAnchor(current.anchor);
   change(mode);
 }
 

@@ -31,7 +31,9 @@ public:
 // The Qt owner supplies the event queue, timer and presentation callbacks.
 struct WinPlatform : IWinPlatform {
   explicit WinPlatform(HWND owner) : window(owner) {}
-  Target focus() override { return monitor.focus(); }
+  Target focus(bool wantAnchor = false) override {
+    return monitor.focus(wantAnchor && captureAnchor);
+  }
   std::string injectText(const Target &target,
                          const std::string &text) override {
     return WinTextInjector::inject(window, monitor, target, text, clipboard);
@@ -39,5 +41,6 @@ struct WinPlatform : IWinPlatform {
   HWND window;
   WinFocusMonitor monitor;
   bool clipboard = false;
+  bool captureAnchor = false;
 };
 } // namespace vt

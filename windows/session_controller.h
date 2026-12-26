@@ -17,6 +17,13 @@ enum class Action {
   Skip,
   FocusChanged
 };
+struct AnchorRect {
+  int left = 0;
+  int top = 0;
+  int right = 0;
+  int bottom = 0;
+  bool valid = false;
+};
 struct Target {
   uintptr_t hwnd = 0;
   std::vector<int> runtimeId;
@@ -24,7 +31,12 @@ struct Target {
   bool elevated = false;
   bool password = false;
   std::string error;
-  bool operator==(const Target &) const = default;
+  AnchorRect anchor;
+  bool operator==(const Target &other) const {
+    return hwnd == other.hwnd && runtimeId == other.runtimeId &&
+           epoch == other.epoch && elevated == other.elevated &&
+           password == other.password && error == other.error;
+  }
 };
 struct CoreEvent {
   uint64_t generation;
@@ -35,7 +47,7 @@ struct CoreEvent {
 struct IWinPlatform {
   virtual ~IWinPlatform() = default;
   std::atomic<HookMode> hookMode{HookMode::Idle};
-  virtual Target focus() = 0;
+  virtual Target focus(bool wantAnchor = false) = 0;
   // Return a nonempty error on failure. Recheck focus after any modifier wait.
   virtual std::string injectText(const Target &, const std::string &) = 0;
   // Enqueue only, never dispatch on the Rust callback thread. The host owns
@@ -48,6 +60,7 @@ struct IWinPlatform {
   virtual void changed(HookMode) {}
   virtual void level(int) {}
   virtual void preview(const std::string &) {}
+  virtual void sessionAnchor(const AnchorRect &) {}
 };
 
 class SessionController {

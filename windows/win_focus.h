@@ -11,7 +11,7 @@ public:
   void uninstall();
   uint32_t epoch() const { return epoch_.load(); }
   void invalidate() { ++epoch_; }
-  Target focus() const;
+  Target focus(bool wantAnchor = false) const;
   bool current(const Target &target) const;
 
 private:

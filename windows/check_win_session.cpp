@@ -136,7 +136,7 @@ void testKeys() {
 struct Host final : IWinPlatform {
   Target target{1, {11, 22}, 1, false, false, {}};
   bool switchOnRecheck = false;
-  std::function<void()> onFocus;
+  std::function<void(bool)> onFocus;
   std::string failure, draft, result, reason;
   int injections = 0, deliveries = 0;
   uint64_t generation = 0;
@@ -144,9 +144,9 @@ struct Host final : IWinPlatform {
   std::deque<CoreEvent> events;
   std::mutex lock;
   std::condition_variable cv;
-  Target focus() override {
+  Target focus(bool wantAnchor = false) override {
     if (onFocus)
-      onFocus();
+      onFocus(wantAnchor);
     auto frozen = target;
     if (switchOnRecheck)
       ++target.epoch;
@@ -267,6 +267,8 @@ void sessions() {
       require(controller.mode() == HookMode::Polishing &&
                   host.draft == fallback,
               name + ": missing polishing " + host.failure);
+      if (name == "edited")
+        host.target.anchor = {120, 240, 122, 260, true};
       tap(13);
       if (name == "skip" || name == "cancel") {
         while (!fs::exists(name + ".received") && Clock::now() < host.deadline)
@@ -315,8 +317,11 @@ void sessions() {
     const int before = host.injections;
     int focusCalls = 0;
     bool enterConsumed = false, escCanceled = false;
-    host.onFocus = [&] {
-      if (++focusCalls == 3) {
+    host.onFocus = [&](bool wantAnchor) {
+      if (++focusCalls == 2) {
+        require(wantAnchor, "start() should request anchor");
+      } else if (focusCalls == 3) {
+        require(!wantAnchor, "commit() must not trigger UIA anchor RPC");
         require(host.hookMode.load() == HookMode::Finishing,
                 "commit focus check disarmed hook too early");
         enterConsumed = keys.processKeyEvent({13, 0, 10, false}, {}, host.hookMode).consume;

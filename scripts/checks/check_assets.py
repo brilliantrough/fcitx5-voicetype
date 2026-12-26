@@ -19,7 +19,8 @@ ENTRIES = ('AGENTS.md', 'DESIGN.md', '.github/workflows/ci.yml', 'CMakeLists.txt
            'windows/main.cpp', 'windows/voicetype.manifest', 'windows/voicetype.rc',
            'windows/voicetype.ico', 'windows/packaging/installer.iss',
            *(f'windows/{name}.{ext}' for name in ('session_controller', 'win_focus', 'win_hotkey',
-                                                 'win_injector', 'win_secfile', 'win_bar') for ext in ('h', 'cpp')))
+                                                 'win_injector', 'win_secfile', 'win_bar',
+                                                 'win_preview') for ext in ('h', 'cpp')))
 
 
 def git(root, *args):

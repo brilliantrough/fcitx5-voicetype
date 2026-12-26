@@ -43,6 +43,7 @@ struct VoiceConfig {
              QString &failure);
 #ifdef Q_OS_WIN
   static std::optional<vt::Hotkey> hotkey(QString text);
+  static bool validPreviewPosition(const QString &mode);
 #endif
 };
 
@@ -203,6 +204,7 @@ private:
 #ifdef Q_OS_WIN
   QComboBox *audioDevices = nullptr;
   QComboBox *injectionMode = nullptr;
+  QComboBox *previewPosition = nullptr;
   QCheckBox *preRoll = nullptr;
 #else
   QLineEdit *audioDeviceEdit = nullptr;

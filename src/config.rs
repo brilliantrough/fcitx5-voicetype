@@ -158,7 +158,7 @@ impl Source {
                 "invalid hotwords"
             );
         }
-        strings(&doc["ui"], &["skin", "settings_theme"])?;
+        strings(&doc["ui"], &["skin", "settings_theme", "preview_position"])?;
         strings(asr, &["provider"])?;
         for key in ["volcengine", "openai_realtime", "iflytek", "local_onnx"] {
             ensure!(
@@ -472,6 +472,12 @@ mod tests {
             2048
         );
         assert!(source.corrections("蓝图").hints.is_empty());
+        doc["ui"] =
+            json!({"skin": "classic", "settings_theme": "auto", "preview_position": "caret"});
+        assert!(Source::parse(doc.clone()).is_ok());
+        doc["ui"]["preview_position"] = json!(123);
+        assert!(Source::parse(doc.clone()).is_err());
+        doc["ui"]["preview_position"] = json!("bar");
         doc["polish"]["enabled"] = json!("false");
         assert!(Source::parse(doc).is_err());
         for version in [json!(null), json!(2), json!("1")] {

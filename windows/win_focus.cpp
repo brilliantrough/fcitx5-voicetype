@@ -1,4 +1,6 @@
 #include "win_focus.h"
+#include <algorithm>
+#include <cmath>
 #include <future>
 #include <ole2.h>
 #include <optional>
@@ -41,7 +43,7 @@ std::optional<DWORD> integrity(HANDLE process) {
   return *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1u);
 }
 
-std::string inspect(Target &target) {
+std::string inspect(Target &target, bool wantAnchor) {
   auto window = reinterpret_cast<HWND>(target.hwnd);
   DWORD pid = 0;
   const DWORD tid = GetWindowThreadProcessId(window, &pid);
@@ -104,7 +106,113 @@ std::string inspect(Target &target) {
     SafeArrayUnaccessData(ids);
   }
   SafeArrayDestroy(ids);
-  return target.runtimeId.empty() ? "UIA RuntimeId 无效" : "";
+  if (target.runtimeId.empty())
+    return "UIA RuntimeId 无效";
+  if (!wantAnchor)
+    return "";
+
+  auto extractRangeRect = [](IUIAutomationTextRange *range, AnchorRect &out) {
+    SAFEARRAY *rects = nullptr;
+    if (FAILED(range->GetBoundingRectangles(&rects)) || !rects)
+      return false;
+    bool ok = false;
+    double *coords = nullptr;
+    if (SafeArrayGetDim(rects) == 1 &&
+        SafeArrayGetElemsize(rects) == sizeof(double) &&
+        rects->rgsabound[0].cElements >= 4 &&
+        SUCCEEDED(SafeArrayAccessData(rects, reinterpret_cast<void **>(&coords)))) {
+      if (coords) {
+        const ULONG count = rects->rgsabound[0].cElements;
+        const ULONG base = count - (count % 4) - 4;
+        const double l = coords[base];
+        const double t = coords[base + 1];
+        const double w = coords[base + 2];
+        const double h = coords[base + 3];
+        if (std::isfinite(l) && std::isfinite(t) && std::isfinite(w) &&
+            std::isfinite(h) && w >= 0.0 && h >= 4.0 && h <= 240.0) {
+          out = {static_cast<int>(std::lround(l)),
+                 static_cast<int>(std::lround(t)),
+                 static_cast<int>(std::lround(l + std::max(w, 2.0))),
+                 static_cast<int>(std::lround(t + h)), true};
+          ok = true;
+        }
+      }
+      SafeArrayUnaccessData(rects);
+    }
+    SafeArrayDestroy(rects);
+    return ok;
+  };
+
+  RECT winRect{};
+  const bool hasWinRect = GetWindowRect(window, &winRect) != FALSE;
+  auto insideWindow = [&](int l, int t, int r, int b) {
+    if (!hasWinRect)
+      return true;
+    constexpr int pad = 24;
+    return r >= winRect.left - pad && l <= winRect.right + pad &&
+           b >= winRect.top - pad && t <= winRect.bottom + pad;
+  };
+
+  // Tier 1a: UIA TextPattern2::GetCaretRange (Word, Chromium, UWP, Notepad).
+  Microsoft::WRL::ComPtr<IUIAutomationTextPattern2> text2;
+  if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPattern2Id,
+                                             IID_PPV_ARGS(&text2))) &&
+      text2) {
+    BOOL active = FALSE;
+    Microsoft::WRL::ComPtr<IUIAutomationTextRange> range;
+    if (SUCCEEDED(text2->GetCaretRange(&active, &range)) && range) {
+      AnchorRect candidate;
+      if (extractRangeRect(range.Get(), candidate) &&
+          insideWindow(candidate.left, candidate.top, candidate.right,
+                       candidate.bottom))
+        target.anchor = candidate;
+    }
+  }
+  // Tier 1b: UIA TextPattern::GetSelection.
+  if (!target.anchor.valid) {
+    Microsoft::WRL::ComPtr<IUIAutomationTextPattern> text1;
+    if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId,
+                                               IID_PPV_ARGS(&text1))) &&
+        text1) {
+      Microsoft::WRL::ComPtr<IUIAutomationTextRangeArray> ranges;
+      int length = 0;
+      if (SUCCEEDED(text1->GetSelection(&ranges)) && ranges &&
+          SUCCEEDED(ranges->get_Length(&length)) && length > 0) {
+        Microsoft::WRL::ComPtr<IUIAutomationTextRange> range;
+        if (SUCCEEDED(ranges->GetElement(0, &range)) && range) {
+          AnchorRect candidate;
+          if (extractRangeRect(range.Get(), candidate) &&
+              insideWindow(candidate.left, candidate.top, candidate.right,
+                           candidate.bottom))
+            target.anchor = candidate;
+        }
+      }
+    }
+  }
+  // Tier 2: Win32 GUITHREADINFO caret (classic Edit / RichEdit).
+  if (!target.anchor.valid && info.hwndCaret) {
+    const LONG h = info.rcCaret.bottom - info.rcCaret.top;
+    if (info.rcCaret.right >= info.rcCaret.left && h >= 4 && h <= 240) {
+      POINT p1{info.rcCaret.left, info.rcCaret.top};
+      POINT p2{std::max(info.rcCaret.right, info.rcCaret.left + 2L),
+               info.rcCaret.bottom};
+      if (ClientToScreen(info.hwndCaret, &p1) &&
+          ClientToScreen(info.hwndCaret, &p2) &&
+          insideWindow(p1.x, p1.y, p2.x, p2.y)) {
+        target.anchor = {p1.x, p1.y, p2.x, p2.y, true};
+      }
+    }
+  }
+  // Tier 3: UIA focused control bounding box (e.g. QQ / WeChat chat input box).
+  if (!target.anchor.valid) {
+    RECT br{};
+    if (SUCCEEDED(element->get_CurrentBoundingRectangle(&br)) &&
+        br.right - br.left >= 20 && br.bottom - br.top >= 12 &&
+        insideWindow(br.left, br.top, br.right, br.bottom)) {
+      target.anchor = {br.left, br.top, br.right, br.bottom, true};
+    }
+  }
+  return "";
 }
 } // namespace
 
@@ -113,7 +221,7 @@ bool WinFocusMonitor::current(const Target &target) const {
          reinterpret_cast<uintptr_t>(GetForegroundWindow()) == target.hwnd;
 }
 
-Target WinFocusMonitor::focus() const {
+Target WinFocusMonitor::focus(bool wantAnchor) const {
   Target target;
   target.epoch = epoch();
   target.hwnd = reinterpret_cast<uintptr_t>(GetForegroundWindow());
@@ -126,9 +234,9 @@ Target WinFocusMonitor::focus() const {
   }
   std::promise<Target> result;
   auto done = result.get_future();
-  std::thread([target, result = std::move(result)]() mutable {
+  std::thread([target, wantAnchor, result = std::move(result)]() mutable {
     if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
-      target.error = inspect(target);
+      target.error = inspect(target, wantAnchor);
       CoUninitialize();
     } else {
       target.error = "UIA MTA 初始化失败";

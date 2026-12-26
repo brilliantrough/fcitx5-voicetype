@@ -359,7 +359,8 @@ def main():
             threading.Thread(target=ws.serve_forever, daemon=True).start()
             threading.Thread(target=http.serve_forever, daemon=True).start()
 
-            def base_cfg(injection_mode='unicode', polish_enabled=False):
+            def base_cfg(injection_mode='unicode', polish_enabled=False,
+                         preview_position='caret'):
                 return {
                     'schema_version': 1,
                     'general': {
@@ -389,7 +390,11 @@ def main():
                         }],
                     },
                     'corrections': {'enabled': False, 'words': {}},
-                    'ui': {'skin': 'classic', 'settings_theme': 'auto'},
+                    'ui': {
+                        'skin': 'classic',
+                        'settings_theme': 'auto',
+                        'preview_position': preview_position,
+                    },
                 }
 
             write_private_config(root, base_cfg('unicode', False))
@@ -424,9 +429,17 @@ def main():
                 GWL_EXSTYLE = -20
                 WS_EX_NOACTIVATE = 0x08000000
                 WS_EX_TOPMOST = 0x00000008
+                WS_EX_TRANSPARENT = 0x00000020
                 ex_style = user32.GetWindowLongW(st['hwnd'], GWL_EXSTYLE)
                 require((ex_style & WS_EX_NOACTIVATE) != 0 and (ex_style & WS_EX_TOPMOST) != 0,
                         f'bar missing WS_EX_NOACTIVATE|WS_EX_TOPMOST: ex_style=0x{ex_style:x}')
+                prev_ex = user32.GetWindowLongW(st['previewHwnd'], GWL_EXSTYLE)
+                require((prev_ex & WS_EX_NOACTIVATE) != 0 and
+                        (prev_ex & WS_EX_TOPMOST) != 0 and
+                        (prev_ex & WS_EX_TRANSPARENT) != 0,
+                        f'preview missing WS_EX_NOACTIVATE|TOPMOST|TRANSPARENT: 0x{prev_ex:x}')
+                require(st['previewVisible'] is False and st['previewPosition'] == 'caret',
+                        f'unexpected initial preview state: {st}')
                 win_app.focus_control(win_app.win_a, win_app.edit_1)
                 require(user32.GetForegroundWindow() == win_app.win_a, 'failed to focus Win A')
                 r_show = pipe_request({'cmd': 'show'})
@@ -459,8 +472,36 @@ def main():
                         f'positive control focus failed: {f_ok}')
                 pipe_request({'cmd': 'press'})
                 wait_for(lambda: pipe_request({'cmd': 'status'})['mode'] == 'recording', desc='recording mode')
+                def wait_preview_draft():
+                    st_now = pipe_request({'cmd': 'status'})
+                    if st_now['previewVisible'] and st_now['previewText'] == 'draft':
+                        return st_now
+                    return None
+                st_live = wait_for(wait_preview_draft, desc='live preview draft visible')
+                require(user32.GetForegroundWindow() == win_app.win_a,
+                        f'live preview stole focus: {st_live}')
+                prev_rect = wintypes.RECT()
+                edit_rect = wintypes.RECT()
+                require(bool(user32.GetWindowRect(st_live['previewHwnd'], ctypes.byref(prev_rect))) and
+                        bool(user32.GetWindowRect(win_app.edit_1, ctypes.byref(edit_rect))),
+                        'failed to inspect preview/edit geometry')
+                require(abs(prev_rect.left - edit_rect.left) <= 120 and
+                        abs(prev_rect.bottom - edit_rect.top) <= 80,
+                        f'caret preview did not anchor near edit_1: prev={prev_rect.left, prev_rect.top, prev_rect.right, prev_rect.bottom} edit={edit_rect.left, edit_rect.top, edit_rect.right, edit_rect.bottom}')
                 pipe_request({'cmd': 'finish'})
                 wait_for(lambda: pipe_request({'cmd': 'status'})['deliveries'] == 1, desc='unicode delivery 1')
+                st_after = pipe_request({'cmd': 'status'})
+                require(st_after['previewVisible'] is False and st_after['previewText'] == '',
+                        f'preview did not clear after delivery: {st_after}')
+
+                # T2b: Cancel hides preview immediately without injecting text.
+                pipe_request({'cmd': 'press'})
+                wait_for(wait_preview_draft, desc='T2b live preview draft visible')
+                pipe_request({'cmd': 'cancel'})
+                wait_for(lambda: pipe_request({'cmd': 'status'})['mode'] == 'idle', desc='T2b cancel idle')
+                st_cancel = pipe_request({'cmd': 'status'})
+                require(st_cancel['previewVisible'] is False and st_cancel['previewText'] == '',
+                        f'preview stuck after cancel: {st_cancel}')
                 wait_for(lambda: win_app.get_text(win_app.edit_1) == SAMPLE_TEXT, timeout=2.0,
                          desc='unicode message queue drain')
                 got = win_app.get_text(win_app.edit_1)
@@ -480,11 +521,19 @@ def main():
                 pipe_request({'cmd': 'press'})
                 wait_for(lambda: pipe_request({'cmd': 'status'})['mode'] == 'recording', desc='T3a recording')
                 pipe_request({'cmd': 'finish'})
-                wait_for(lambda: pipe_request({'cmd': 'status'})['mode'] == 'polishing', desc='T3a polishing')
+
+                def wait_polishing():
+                    st_now = pipe_request({'cmd': 'status'})
+                    return st_now if st_now['mode'] == 'polishing' else None
+
+                st_pol = wait_for(wait_polishing, desc='T3a polishing')
+                require(st_pol['previewVisible'] is True and st_pol['previewText'] == SAMPLE_TEXT,
+                        f'preview should stay visible during polishing: {st_pol}')
                 win_app.focus_control(win_app.win_a, win_app.edit_2)
                 time.sleep(1.1)
                 st3a = pipe_request({'cmd': 'status'})
-                require(st3a['deliveries'] == 1, f'T3a late result delivered after same-window focus switch: {st3a}')
+                require(st3a['deliveries'] == 1 and st3a['previewVisible'] is False,
+                        f'T3a late result delivered or preview stuck after focus switch: {st3a}')
                 require(win_app.get_text(win_app.edit_1) == '' and win_app.get_text(win_app.edit_2) == '',
                         'T3a text leaked into edit_1/edit_2')
 

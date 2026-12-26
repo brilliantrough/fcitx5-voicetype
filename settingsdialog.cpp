@@ -692,6 +692,13 @@ QWidget *SettingsDialog::buildGeneralPage() {
   injectionMode->addItem("Unicode 直输（不使用剪贴板）", "unicode");
   injectionMode->addItem("剪贴板安全粘贴", "clipboard");
   form->addRow("文本输入方式", injectionMode);
+  previewPosition = new QComboBox;
+  previewPosition->setObjectName("previewPosition");
+  previewPosition->addItem("紧贴悬浮条（角落自动展开）", "bar");
+  previewPosition->addItem("屏幕底部居中（字幕条）", "bottom");
+  previewPosition->addItem("跟随输入框/光标（拿不到自动回退）", "caret");
+  previewPosition->addItem("关闭实时预览", "off");
+  form->addRow("实时预览字幕", previewPosition);
 #else
   audioDeviceEdit = new QLineEdit;
   audioDeviceEdit->setPlaceholderText(
@@ -1824,7 +1831,8 @@ static bool validConfig(const QJsonObject &doc) {
   if (doc["schema_version"].toInt() != 1 ||
       !fields(doc, V::Object,
               {"general", "asr", "polish", "corrections", "ui"}) ||
-      !fields(doc["ui"].toObject(), V::String, {"skin", "settings_theme"}) ||
+      !fields(doc["ui"].toObject(), V::String,
+              {"skin", "settings_theme", "preview_position"}) ||
       !fields(g, V::String,
               {"hotkey", "audio_device", "injection_mode", "context"}) ||
       !fields(g, V::Bool, {"audio_pre_roll"}) ||
@@ -1977,6 +1985,12 @@ QString VoiceConfig::theme(const QSettings &settings) const {
                    : settings.value("settingsTheme", "auto").toString();
 }
 
+#ifdef Q_OS_WIN
+bool VoiceConfig::validPreviewPosition(const QString &mode) {
+  return mode == "bar" || mode == "bottom" || mode == "caret" || mode == "off";
+}
+#endif
+
 static QString skinName(const QString &id) {
   return id.startsWith("builtin/") ? QFileInfo(id).completeBaseName() : id;
 }
@@ -2020,6 +2034,10 @@ void SettingsDialog::loadAll() {
     preRoll->setChecked(general["audio_pre_roll"].toBool());
     injectionMode->setCurrentIndex(
         injectionMode->findData(general["injection_mode"].toString("unicode")));
+    const int previewIdx = previewPosition->findData(
+        source.root.value("ui").toObject().value("preview_position").toString(
+            "bar"));
+    previewPosition->setCurrentIndex(previewIdx >= 0 ? previewIdx : 0);
 #endif
   }
   loadAsrJson();
@@ -3028,9 +3046,10 @@ bool SettingsDialog::collectConfig(QJsonObject &doc, QString &error) {
   general["context"] = contextEdit->text().trimmed();
 #ifdef Q_OS_WIN
   if (!VoiceConfig::hotkey(hotkeyEdit->text()) ||
-      injectionMode->currentIndex() < 0) {
+      injectionMode->currentIndex() < 0 ||
+      previewPosition->currentIndex() < 0) {
     selectPage(GeneralPage);
-    error = "请检查快捷键及文本输入方式";
+    error = "请检查快捷键、文本输入方式及实时预览设置";
     return false;
   }
   general["hotkey"] = hotkeyEdit->text().trimmed();
@@ -3060,6 +3079,9 @@ bool SettingsDialog::collectConfig(QJsonObject &doc, QString &error) {
   if (ui.value("skin").toString().isEmpty())
     ui["skin"] = "classic";
   ui["settings_theme"] = themeMode;
+#ifdef Q_OS_WIN
+  ui["preview_position"] = previewPosition->currentData().toString();
+#endif
   doc["ui"] = ui;
   return saveAsrJson(error, &doc) && savePolishJson(error, &doc) &&
          saveWordBookJson(error, &doc);
@@ -3089,9 +3111,12 @@ bool SettingsDialog::importConfig(const QString &path, QString &error) {
 #ifdef Q_OS_WIN
   const auto general = doc["general"].toObject();
   const auto mode = general["injection_mode"].toString("unicode");
+  const auto preview =
+      doc["ui"].toObject()["preview_position"].toString("bar");
   if (!VoiceConfig::hotkey(general["hotkey"].toString("F8")) ||
-      (mode != "unicode" && mode != "clipboard")) {
-    error = "无法识别配置中的快捷键或文本输入方式";
+      (mode != "unicode" && mode != "clipboard") ||
+      !VoiceConfig::validPreviewPosition(preview)) {
+    error = "无法识别配置中的快捷键、文本输入方式或实时预览设置";
     return false;
   }
 #endif
