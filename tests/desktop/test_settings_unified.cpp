@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #ifdef Q_OS_WIN
+#include "settings/platform_hooks.h"
 #include "windows/win_hotkey_parse.h"
 #include "windows/win_secfile.h"
 #include <QProcess>
@@ -95,6 +96,9 @@ int main(int argc, char **argv) {
   auto *previewPos = unified.findChild<QComboBox *>("previewPosition");
   auto *devices = unified.findChild<QComboBox *>("audioDevice");
   auto *hotkey = unified.findChild<QLineEdit *>("hotkey");
+  if (!validHotkey(QStringLiteral("Ctrl+\u3000Space")) ||
+      validHotkey(QStringLiteral("Ctrl+Sp\u3000ace")))
+    qFatal("Hotkey whitespace must be trimmed only at token boundaries");
   const auto parsed = vt::parseHotkey(key.toStdString());
   if (!parsed || parsed->modifiers != (MOD_CONTROL | MOD_ALT) ||
       parsed->key != VK_SPACE || !preRoll || !preRoll->isChecked() ||

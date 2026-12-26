@@ -10,7 +10,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 
 bool validHotkey(const QString &text) {
-  return vt::parseHotkey(text.toStdString()).has_value();
+  return vt::parseHotkey(text.simplified().toUpper().toStdString()).has_value();
 }
 bool validateWinImport(const QJsonObject &doc, QString &error) {
   const auto general = doc["general"].toObject();

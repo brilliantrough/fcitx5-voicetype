@@ -120,7 +120,7 @@ void WinBar::reload() {
   const VoiceConfig config(dir_);
   const auto general = config.root["general"].toObject();
   const auto hotkeyText = general["hotkey"].toString("F8").trimmed();
-  const auto key = vt::parseHotkey(hotkeyText.toStdString());
+  const auto key = vt::parseHotkey(hotkeyText.simplified().toUpper().toStdString());
   const auto mode = general["injection_mode"].toString("unicode");
   const auto previewPos =
       config.root["ui"].toObject()["preview_position"].toString("bar");
