@@ -14,6 +14,8 @@ namespace vt {
 SyncPage::SyncPage(QString dir)
     : dir_(dir), loaded_(WebDavSync::settings(dir, loadError_)) {
   auto layout = new QVBoxLayout(this);
+  layout->setContentsMargins(28, 20, 28, 24);
+  layout->setSpacing(14);
   auto card = makeCard("WebDAV 同步",
                        "云端 JSON 明文保存语音识别和润色 API "
                        "密钥、热词、语境与错词本。请仅使用可信服务器和私人目录"
