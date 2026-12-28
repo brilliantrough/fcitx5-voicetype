@@ -245,8 +245,17 @@ Obj merge(const Obj &base, const Obj &local, const Obj &remote, bool newer,
 #ifdef Q_OS_WIN
   const auto before = base["platforms"].toObject()[platform].toObject(),
              now = local["platforms"].toObject()[platform].toObject();
-  for (auto k : winFields)
-    own[k] = choose(before[k], now[k], own.value(k));
+  const Obj defaults{{"hotkey", "F8"},
+                     {"injection_mode", "unicode"},
+                     {"audio_pre_roll", false},
+                     {"preview_position", "bar"}};
+  for (auto k : winFields) {
+    // On first join, two explicit settings share the factory default as base.
+    auto initial = base.isEmpty() && now.contains(k) && own.contains(k)
+                       ? defaults[k]
+                       : before[k];
+    own[k] = choose(initial, now[k], own.value(k));
+  }
 #endif
   blocks[platform] = own;
   result["platforms"] = blocks;

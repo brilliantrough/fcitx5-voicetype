@@ -112,6 +112,27 @@ static void model() {
   CHECK(conflictName("a", "2025-01-01T00:00:00Z") !=
         conflictName("b", "2025-01-01T00:00:00Z"));
 #ifdef Q_OS_WIN
+  const auto defaults =
+      change(base, "platforms",
+             Obj{{"windows", Obj{{"hotkey", "F8"},
+                                 {"injection_mode", "unicode"},
+                                 {"audio_pre_roll", false},
+                                 {"preview_position", "bar"}}}});
+  const auto custom =
+      change(base, "platforms",
+             Obj{{"windows", Obj{{"hotkey", "F9"},
+                                 {"injection_mode", "clipboard"},
+                                 {"audio_pre_roll", true},
+                                 {"preview_position", "caret"}}}});
+  CHECK(merge({}, defaults, custom, true, conflict) == custom && !conflict);
+  CHECK(merge({}, custom, defaults, false, conflict) == custom && !conflict);
+  const auto other =
+      change(base, "platforms", Obj{{"windows", Obj{{"hotkey", "F10"}}}});
+  CHECK(merge({}, custom, other, true, conflict) == custom && conflict);
+  CHECK(merge(custom, defaults, custom, false, conflict) == defaults &&
+        !conflict);
+  CHECK(merge(custom, custom, defaults, true, conflict) == defaults &&
+        !conflict);
   for (auto key : {"hotkey", "injection_mode", "preview_position"})
     CHECK(
         !valid(change(base, "platforms", Obj{{"windows", Obj{{key, "???"}}}})));
