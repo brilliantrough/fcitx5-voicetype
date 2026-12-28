@@ -496,7 +496,17 @@ bool SettingsDialog::saveAll(WebDavSync::Mode mode) {
   }
   if (source.unified()) {
     QJsonObject doc;
-    if (!collectConfig(doc, error) || !source.save(doc, error)) {
+    if (!collectConfig(doc, error)) {
+      setFeedback(error, "error");
+      return false;
+    }
+    // Enabling WebDAV alone must not make stale credentials the newest edit.
+    if (doc == source.root) {
+      if (VoiceConfig(configDir).root != source.root) {
+        setFeedback("配置已更改，请重新打开设置", "error");
+        return false;
+      }
+    } else if (!source.save(doc, error)) {
       setFeedback(error, "error");
       return false;
     }

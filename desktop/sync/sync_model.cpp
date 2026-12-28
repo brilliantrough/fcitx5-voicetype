@@ -173,8 +173,21 @@ Obj merge(const Obj &base, const Obj &local, const Obj &remote, bool newer,
   const auto ba = b["asr"].toObject(), la = l["asr"].toObject(),
              ra = r["asr"].toObject();
   auto params = ra;
-  for (auto key : providers)
-    params[key] = choose(ba[key], la[key], ra[key]);
+  // First join: an untouched settings form serializes blank provider groups.
+  // Once a baseline exists, clearing a group is an intentional edit.
+  auto emptyProvider = [](const Obj &obj) {
+    for (auto value : obj)
+      if (!value.isString() || !value.toString().trimmed().isEmpty())
+        return false;
+    return true;
+  };
+  for (auto key : providers) {
+    if (base.isEmpty() && la.contains(key) && ra.contains(key) &&
+        emptyProvider(la[key].toObject()) != emptyProvider(ra[key].toObject()))
+      params[key] = emptyProvider(la[key].toObject()) ? ra[key] : la[key];
+    else
+      params[key] = choose(ba[key], la[key], ra[key]);
+  }
   auto arch = [](const Obj &a) {
     return a["local_onnx"].toObject().value("architecture");
   };

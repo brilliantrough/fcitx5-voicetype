@@ -5,6 +5,8 @@
 #ifndef Q_OS_WIN
 #include "linux/bar/standalone_settings.h"
 #include "test_env.h"
+#include <QCheckBox>
+#include <QLineEdit>
 #endif
 #include "config/quick_ops.h"
 #include <QDateTime>
@@ -70,6 +72,14 @@ static void model() {
   remote["extension"] = 123;
   remote = set(remote, "hotwords", Arr{"keep", "removed", "other"});
   local = set(local, "hotwords", Arr{"keep", "mine"});
+  auto blank =
+      set(base, "asr", Obj{{"volcengine", Obj{{"speech_api_key", ""}}}});
+  CHECK(shared(merge({}, blank, remote, true, conflict))["asr"]
+            .toObject()["volcengine"] ==
+        shared(remote)["asr"].toObject()["volcengine"]);
+  CHECK(shared(merge(remote, blank, remote, true, conflict))["asr"]
+            .toObject()["volcengine"] ==
+        shared(blank)["asr"].toObject()["volcengine"]);
   auto merged = merge(base, local, remote, true, conflict);
   auto result = shared(merged);
   CHECK(conflict && valid(merged) &&
@@ -402,16 +412,38 @@ int main(int argc, char **argv) {
   Mock standalone;
   auto dir = env.dir.filePath("VoiceType");
   write(dir + "/config.json", {{"schema_version", 1}});
-  write(dir + "/webdav.json", standalone.config());
-  SettingsDialog dialog(env.settings, dir, env.dir.filePath("missing.ini"),
-                        false);
+  const auto ini = env.dir.filePath("missing.ini");
+  SettingsDialog setup(env.settings, dir, ini, false);
+  CHECK(setup.saveAll());
+  QFile file(dir + "/config.json");
+  auto old = QDateTime::fromString("2020-01-01T00:00:00Z", Qt::ISODate);
+  CHECK(file.open(QIODevice::ReadWrite) &&
+        file.setFileTime(old, QFile::FileModificationTime));
+  file.close();
+  QTemporaryDir origin;
+  Obj provider{{"speech_api_key", "configured"},
+               {"speech_url", "wss://example.invalid"}};
+  write(origin.filePath("config.json"),
+        {{"schema_version", 1}, {"asr", Obj{{"volcengine", provider}}}});
+  write(origin.filePath("webdav.json"), standalone.config());
+  WebDavSync publisher(origin.path());
+  CHECK(run(publisher).isEmpty());
+  SettingsDialog dialog(env.settings, dir, ini, false);
+  dialog.findChild<QCheckBox *>("syncEnabled")->setChecked(true);
+  dialog.findChild<QCheckBox *>("syncHttp")->setChecked(true);
+  dialog.findChild<QLineEdit *>("syncUrl")->setText(
+      standalone.config()["base_url"].toString());
   WebDavSync sync(dir);
   QTimer::singleShot(0, &dialog, [&] {
     CHECK(dialog.saveAll());
+    CHECK(QFileInfo(file).lastModified() == old);
     dialog.accept();
   });
   runStandaloneSettings(dialog, sync);
-  CHECK(standalone.puts == 1 && !sync.busy());
+  CHECK(standalone.puts == 2 && !sync.busy());
+  CHECK(run(publisher).isEmpty() && standalone.puts == 2);
+  for (auto device : {dir, origin.path()})
+    CHECK(VoiceConfig(device).root["asr"].toObject()["volcengine"] == provider);
 #endif
   model();
   protocol();
