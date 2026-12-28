@@ -2,7 +2,6 @@
 #include "linux/bar/bar_position.h"
 #include "linux/bar/standalone_settings.h"
 #include "settings/platform_hooks.h"
-#include <QDBusReply>
 #include "settings/settings_dialog.h"
 #include "ui/quick_menu_panel.h"
 #include "ui/skin_store.h"
@@ -13,6 +12,7 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
+#include <QDBusReply>
 #include <QDBusServiceWatcher>
 #include <QElapsedTimer>
 #include <QMouseEvent>
@@ -33,13 +33,14 @@ static const QString path = QStringLiteral("/VoiceType");
 
 static bool fcitxIdle() {
   auto bus = QDBusConnection::sessionBus();
-  QDBusReply<QString> state = bus.call(
-      QDBusMessage::createMethodCall(service, path, service, "State"),
-      QDBus::Block, 500);
+  QDBusReply<QString> state =
+      bus.call(QDBusMessage::createMethodCall(service, path, service, "State"),
+               QDBus::Block, 500);
   if (state.isValid())
     return state.value() == "idle";
-  auto query = QDBusMessage::createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
-                                               "org.freedesktop.DBus", "NameHasOwner");
+  auto query = QDBusMessage::createMethodCall(
+      "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+      "NameHasOwner");
   query << service;
   QDBusReply<bool> owner = bus.call(query, QDBus::Block, 500);
   return owner.isValid() && !owner.value();

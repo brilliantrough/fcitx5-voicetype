@@ -112,9 +112,10 @@ bool pin(const Path &path, std::vector<Handle> &parents, Security &security,
       return false;
     // A user-selected export directory need not be owned by VoiceType.
     const bool privateDir =
-        missing || (cursor == path.parent_path() &&
-                    (_wcsicmp(part.c_str(), L"VoiceType") == 0 ||
-                     _wcsicmp(part.c_str(), L"conflicts") == 0)) ||
+        missing ||
+        (cursor == path.parent_path() &&
+         (_wcsicmp(part.c_str(), L"VoiceType") == 0 ||
+          _wcsicmp(part.c_str(), L"conflicts") == 0)) ||
         (cursor == path.parent_path().parent_path() &&
          _wcsicmp(path.parent_path().filename().c_str(), L"conflicts") == 0 &&
          _wcsicmp(part.c_str(), L"VoiceType") == 0);

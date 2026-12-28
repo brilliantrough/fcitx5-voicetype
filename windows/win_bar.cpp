@@ -128,7 +128,8 @@ void WinBar::reload() {
   const VoiceConfig config(dir_);
   const auto general = config.root["general"].toObject();
   const auto hotkeyText = general["hotkey"].toString("F8").trimmed();
-  const auto key = vt::parseHotkey(hotkeyText.simplified().toUpper().toStdString());
+  const auto key =
+      vt::parseHotkey(hotkeyText.simplified().toUpper().toStdString());
   const auto mode = general["injection_mode"].toString("unicode");
   const auto previewPos =
       config.root["ui"].toObject()["preview_position"].toString("bar");
@@ -318,7 +319,8 @@ void WinBar::openSettings(SettingsDialog::Page page) {
   if (!settings_) {
     settings_ = new SettingsDialog(prefs_, dir_, {}, ready_, recent_);
     settings_->setAttribute(Qt::WA_DeleteOnClose);
-    connect(settings_, &SettingsDialog::syncRequested, &cloud_, &WebDavSync::sync);
+    connect(settings_, &SettingsDialog::syncRequested, &cloud_,
+            &WebDavSync::sync);
     connect(settings_, &SettingsDialog::settingsApplied, this, &WinBar::reload);
     connect(settings_, &SettingsDialog::skinChanged, &skins_,
             &SkinStore::reload);

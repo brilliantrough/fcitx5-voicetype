@@ -48,7 +48,8 @@ bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
   return true;
 }
 
-QByteArray readOwnerOnlyFile(const QString &path, bool &exists, QString &error) {
+QByteArray readOwnerOnlyFile(const QString &path, bool &exists,
+                             QString &error) {
   exists = false;
   error.clear();
   const auto name = QFile::encodeName(path);

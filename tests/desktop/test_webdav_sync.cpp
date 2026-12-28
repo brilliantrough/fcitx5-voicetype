@@ -8,6 +8,7 @@
 #endif
 #include "config/quick_ops.h"
 #include <QDateTime>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTcpServer>
@@ -377,14 +378,16 @@ static void protocol() {
     one.sync();
   };
   CHECK(run(one).isEmpty() && race.gets == gets + 2);
-  QEventLoop cancel;
-  race.onGet = [&] {
-    one.cancel();
-    cancel.quit();
-  };
-  QTimer::singleShot(5000, &cancel, [] { qFatal("cancel timeout"); });
-  one.sync();
-  cancel.exec();
+  {
+    QEventLoop cancel;
+    race.onGet = [&] {
+      one.cancel();
+      cancel.quit();
+    };
+    QTimer::singleShot(5000, &cancel, [] { qFatal("cancel timeout"); });
+    one.sync();
+    cancel.exec();
+  }
   CHECK(!one.busy() && race.puts == 3);
   write(a.filePath("webdav.json"), other.config());
   other.stall = true;

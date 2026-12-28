@@ -4,7 +4,6 @@
 
 #include "config/secure_io.h"
 #include <QDir>
-#include <QUuid>
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
@@ -14,6 +13,7 @@
 #include <QJsonDocument>
 #include <QSet>
 #include <QSize>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
 namespace vt {
@@ -83,9 +83,8 @@ PolishPage::PolishPage(const VoiceConfig &config, const QString &dir)
   polishBaseUrlEdit = new QLineEdit;
   mainForm->addRow("接口地址", polishBaseUrlEdit);
 
-  mainForm->addRow(
-      "API Key",
-      makeSecretInput(polishApiKeyEdit, "输入 API Key", &polishKeyToggleBtn));
+  mainForm->addRow("API Key", makeSecretInput(polishApiKeyEdit, "输入 API Key",
+                                              &polishKeyToggleBtn));
   polishApiKeyEdit->setObjectName("polishApiKey");
 
   polishModelEdit = new QLineEdit;
