@@ -48,7 +48,8 @@ bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
   return true;
 }
 
-QJsonObject readConfigFile(const QString &path, QString &error) {
+QByteArray readOwnerOnlyFile(const QString &path, bool &exists, QString &error) {
+  exists = false;
   error.clear();
   const auto name = QFile::encodeName(path);
   const auto parent = QFile::encodeName(QFileInfo(path).absolutePath());
@@ -78,5 +79,23 @@ QJsonObject readConfigFile(const QString &path, QString &error) {
   if (file.error() != QFile::NoError)
     return {};
   error.clear();
-  return parseConfig(data, error);
+  exists = true;
+  return data;
+}
+
+QJsonObject readConfigFile(const QString &path, QString &error) {
+  bool exists;
+  auto data = readOwnerOnlyFile(path, exists, error);
+  return exists ? parseConfig(data, error) : QJsonObject{};
+}
+
+bool ensureConflictDirectory(const QString &path, QString &error) {
+  auto name = QFile::encodeName(path);
+  struct stat st{};
+  if ((::mkdir(name.constData(), 0700) == 0 || errno == EEXIST) &&
+      ::lstat(name.constData(), &st) == 0 && S_ISDIR(st.st_mode) &&
+      st.st_uid == ::geteuid() && (st.st_mode & 0777) == 0700)
+    return true;
+  error = "冲突目录不安全，请检查目录权限 (0700)";
+  return false;
 }

@@ -4,6 +4,7 @@
 
 #include "config/secure_io.h"
 #include <QDir>
+#include <QUuid>
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
@@ -520,13 +521,17 @@ void PolishPage::updatePolishActiveBanner() {
 void PolishPage::addPolishProfile() {
   syncEditorToProfile();
   int num = 1;
-  QSet<QString> ids;
-  for (const auto &p : polishProfiles)
+  QSet<QString> names, ids;
+  for (const auto &p : polishProfiles) {
+    names.insert(p.name);
     ids.insert(p.id);
-  while (ids.contains(QString("custom-%1").arg(num)))
+  }
+  while (names.contains(QString("自定义实例 %1").arg(num)))
     ++num;
   PolishProfile next;
-  next.id = QString("custom-%1").arg(num);
+  do {
+    next.id = "custom-" + QUuid::createUuid().toString(QUuid::Id128).left(8);
+  } while (ids.contains(next.id));
   next.name = QString("自定义实例 %1").arg(num);
   next.protocol = QStringLiteral("openai_chat");
   next.reasoningEffort = QStringLiteral("low");

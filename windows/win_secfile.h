@@ -8,6 +8,7 @@ namespace vt {
 // Absolute local paths only. Inspection failures other than absence fail
 // closed.
 bool hasReparsePoint(const std::filesystem::path &path);
+bool ensureConflictDirectory(const std::filesystem::path &path, std::string &error);
 bool verifyPrivateFile(const std::filesystem::path &path, std::string &error);
 bool readPrivateFile(const std::filesystem::path &path, std::string &bytes,
                      std::string &error);

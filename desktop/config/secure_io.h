@@ -2,6 +2,8 @@
 #include <QJsonObject>
 #include <optional>
 
+QByteArray readOwnerOnlyFile(const QString &path, bool &exists, QString &error);
+bool ensureConflictDirectory(const QString &path, QString &error);
 QJsonObject readConfigFile(const QString &path, QString &error);
 bool writeConfigFile(const QString &path, const QJsonObject &doc,
                      QString &error);

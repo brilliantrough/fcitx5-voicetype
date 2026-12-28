@@ -56,6 +56,8 @@ def check(root):
             indexed.add(normalized(name))
         path = Path(normalized(name))
         if (path.name in {'config.json', 'ark.json', 'asr.json', 'corrections.json', 'polish.enabled', '.env'}
+                or path.name in {'webdav.json', 'sync_state.json', 'voicetype-sync.json'}
+                or path.match('sync-conflict-*.json')
                 or path.suffix in {'.wav', '.pcm', '.voicetype'}
                 or path.parts[-2:] == ('conf', 'voicetype.conf')):
             raise SystemExit(f'请从 Git 索引移除个人配置或录音，保留本地文件：{name}')
@@ -97,7 +99,8 @@ def check_temporary_index():
         reject(name)
         git(root, 'add', name)
         check(root)
-        for name in ('windows/Config.JSON', 'conf/voicetype.conf'):
+        for name in ('windows/Config.JSON', 'conf/voicetype.conf', 'webdav.json', 'sync_state.json',
+                     'voicetype-sync.json', 'windows/SYNC-conflict-test.JSON'):
             (root / name).parent.mkdir(exist_ok=True)
             (root / name).touch()
             git(root, 'add', '-f', name)

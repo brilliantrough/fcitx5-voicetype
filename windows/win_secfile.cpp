@@ -113,7 +113,11 @@ bool pin(const Path &path, std::vector<Handle> &parents, Security &security,
     // A user-selected export directory need not be owned by VoiceType.
     const bool privateDir =
         missing || (cursor == path.parent_path() &&
-                    _wcsicmp(part.c_str(), L"VoiceType") == 0);
+                    (_wcsicmp(part.c_str(), L"VoiceType") == 0 ||
+                     _wcsicmp(part.c_str(), L"conflicts") == 0)) ||
+        (cursor == path.parent_path().parent_path() &&
+         _wcsicmp(path.parent_path().filename().c_str(), L"conflicts") == 0 &&
+         _wcsicmp(part.c_str(), L"VoiceType") == 0);
     auto dir =
         openFile(cursor, FILE_READ_ATTRIBUTES | (privateDir ? READ_CONTROL : 0),
                  FILE_FLAG_BACKUP_SEMANTICS);
@@ -146,6 +150,16 @@ bool hasReparsePoint(const Path &path) {
     if (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
       return true;
   }
+  return false;
+}
+
+bool ensureConflictDirectory(const Path &path, std::string &error) {
+  Security security;
+  std::vector<Handle> parents;
+  if (_wcsicmp(path.filename().c_str(), L"conflicts") == 0 && security.init() &&
+      pin(path / L"entry", parents, security, true))
+    return true;
+  error = "冲突目录不是私有目录或包含重解析点";
   return false;
 }
 

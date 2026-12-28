@@ -30,7 +30,8 @@ bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
   return true;
 }
 
-QJsonObject readConfigFile(const QString &path, QString &error) {
+QByteArray readOwnerOnlyFile(const QString &path, bool &exists, QString &error) {
+  exists = false;
   error.clear();
   const auto file = QDir::toNativeSeparators(path).toStdWString();
   std::string bytes, reason;
@@ -43,6 +44,19 @@ QJsonObject readConfigFile(const QString &path, QString &error) {
     error = QString::fromStdString(reason);
     return {};
   }
-  const auto data = QByteArray::fromStdString(bytes);
-  return parseConfig(data, error);
+  exists = true;
+  return QByteArray::fromStdString(bytes);
+}
+QJsonObject readConfigFile(const QString &path, QString &error) {
+  bool exists;
+  auto data = readOwnerOnlyFile(path, exists, error);
+  return exists ? parseConfig(data, error) : QJsonObject{};
+}
+
+bool ensureConflictDirectory(const QString &path, QString &error) {
+  std::string reason;
+  if (vt::ensureConflictDirectory(QDir::toNativeSeparators(path).toStdWString(), reason))
+    return true;
+  error = QString::fromStdString(reason);
+  return false;
 }

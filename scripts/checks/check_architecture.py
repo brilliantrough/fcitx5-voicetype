@@ -57,7 +57,7 @@ def check_header(root, src, name, headers):
     if file.startswith('desktop/') and (fcitx or any(t.startswith(('windows/', 'linux/')) for t in targets)):
         raise ValueError('desktop -> host: ' + name)
     if file.startswith('desktop/config/') and ((qt and key not in CORE and not key.startswith('qtcore/'))
-            or any(t.startswith(('desktop/ui/', 'desktop/settings/', 'desktop/updater/')) for t in targets)):
+            or any(t.startswith(('desktop/ui/', 'desktop/settings/', 'desktop/updater/', 'desktop/sync/')) for t in targets)):
         raise ValueError('config -> UI: ' + name)
     if file.startswith('windows/') and (fcitx or any(t.startswith(('linux/', 'desktop/config/fcitx_ini.h')) for t in targets)):
         raise ValueError('windows -> linux: ' + name)
@@ -101,7 +101,7 @@ def self_test(root):
     files = {'Cargo.toml': 'version = "1.0.0"', 'CMakeLists.txt': 'project(fcitx5-voicetype VERSION 1.0.0)',
              'windows/packaging/installer.iss': '#define AppVersion "1.0.0"',
              'windows/voicetype.manifest.in': '<assembly><assemblyIdentity version="@PROJECT_VERSION@.0"/></assembly>',
-             'desktop/updater/updater.cpp': '', 'windows/win_secfile.h': '', 'linux/bar/bar.h': '',
+             'desktop/sync/sync_model.h': '#include <QString>', 'desktop/updater/updater.cpp': '', 'windows/win_secfile.h': '', 'linux/bar/bar.h': '',
              'include/voicetype/core_api.h': '#include <cstdint>', 'linux/fcitx5/test.cpp': '',
              'desktop/config/test.cpp': '/*\n#include <QWidget>\n*/\nR"tag(\n#include <QWidget>\n)tag"\n#include <QString>'}
     for name, body in files.items():
@@ -112,6 +112,7 @@ def self_test(root):
     for name, body in [('desktop/config/test.cpp', '#include <QWidget>'),
                        ('desktop/config/test.cpp', '# include <QtWidgets/QDialog>'),
                        ('desktop/config/test.cpp', '#include <qwidget.h>'),
+                       ('desktop/config/test.cpp', '#include "sync/sync_model.h"'),
                        ('desktop/config/test.cpp', '#include "./win_secfile.h"'),
                        ('desktop/updater/updater.cpp', '#include <fcitx-utils/dbus.h>'),
                        ('desktop/updater/updater.cpp', '#include "linux/bar/bar.h"'),

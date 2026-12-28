@@ -7,6 +7,10 @@
 /compile_commands.json
 __pycache__/
 config.json
+webdav.json
+sync_state.json
+voicetype-sync.json
+sync-conflict-*.json
 asr.json
 ark.json
 corrections.json
