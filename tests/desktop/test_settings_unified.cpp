@@ -1,5 +1,4 @@
 #include "config/quick_ops.h"
-#include "config/secure_io.h"
 #include "settings/settings_dialog.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -12,6 +11,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #ifdef Q_OS_WIN
+#include "config/secure_io.h"
 #include "settings/platform_hooks.h"
 #include "windows/win_hotkey_parse.h"
 #include "windows/win_secfile.h"

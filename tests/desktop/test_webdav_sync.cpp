@@ -6,6 +6,8 @@
 #include "linux/bar/standalone_settings.h"
 #include "test_env.h"
 #endif
+#include "config/quick_ops.h"
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTcpServer>
@@ -300,15 +302,39 @@ static void protocol() {
   m.force = false;
   QDir backups(b.filePath("conflicts"));
   CHECK(ensureConflictDirectory(backups.path(), error));
-  for (int i = 0; i < 20; ++i)
-    write(backups.filePath(QString("sync-conflict-%1.json").arg(i)), {});
+  for (int i = 0; i < 20; ++i) {
+    auto name = backups.filePath(QString("sync-conflict-%1.json").arg(i));
+    write(name, {});
+    QFile file(name);
+    CHECK(file.open(QIODevice::ReadWrite) &&
+          file.setFileTime(QDateTime::currentDateTimeUtc().addDays(1),
+                           QFile::FileModificationTime));
+  }
   edit(b.path(), "context", "different");
+  m.code = 401;
+  CHECK(run(two).contains("401"));
+  auto pending = WebDavSync::state(b.path(), error);
+  pending["local_updated_at"] = "2020-01-01T00:00:00Z";
+  write(b.filePath("sync_state.json"), pending);
+  CHECK(vt::toggleWordBookEnabled(b.path(), true, error));
+  m.code = 0;
+  auto latest = QJsonDocument::fromJson(m.data).object();
+  latest["updated_at"] = "2021-01-01T00:00:00Z";
+  m.data = QJsonDocument(latest).toJson();
   CHECK(run(two).isEmpty() && m.copies == 1);
+  CHECK(VoiceConfig(b.path()).root["general"].toObject()["context"] == "new");
   CHECK(backups.entryList(QDir::Files).size() == 20);
   bool exists;
-  readOwnerOnlyFile(backups.filePath(backups.entryList(QDir::Files).first()),
-                    exists, error);
-  CHECK(exists && error.isEmpty());
+  auto names =
+      backups.entryList({"sync-conflict-20210101-000000-*.json"}, QDir::Files);
+  CHECK(names.size() == 1);
+  auto doc =
+      QJsonDocument::fromJson(
+          readOwnerOnlyFile(backups.filePath(names.first()), exists, error))
+          .object();
+  CHECK(exists && error.isEmpty() &&
+        shared(doc["local"].toObject())["context"] == "different" &&
+        shared(doc["remote"].toObject())["context"] == "new");
   CHECK(run(one).isEmpty());
   puts = m.puts;
   CHECK(run(two).isEmpty() && m.puts == puts);
@@ -351,9 +377,12 @@ static void protocol() {
     one.sync();
   };
   CHECK(run(one).isEmpty() && race.gets == gets + 2);
-  race.onGet = [&] { one.cancel(); };
   QEventLoop cancel;
-  QTimer::singleShot(100, &cancel, &QEventLoop::quit);
+  race.onGet = [&] {
+    one.cancel();
+    cancel.quit();
+  };
+  QTimer::singleShot(5000, &cancel, [] { qFatal("cancel timeout"); });
   one.sync();
   cancel.exec();
   CHECK(!one.busy() && race.puts == 3);

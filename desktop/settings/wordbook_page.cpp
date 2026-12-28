@@ -9,7 +9,6 @@
 #include <QPushButton>
 #include <QSet>
 #include <QVBoxLayout>
-#include <algorithm>
 namespace vt {
 WordBookPage::WordBookPage(const VoiceConfig &config, const QString &dir)
     : source(config), configDir(dir) {

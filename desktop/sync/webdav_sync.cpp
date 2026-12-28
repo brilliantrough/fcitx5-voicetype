@@ -1,6 +1,7 @@
 #include "webdav_sync.h"
 #include "config/secure_io.h"
 #include "sync_model.h"
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QJsonDocument>
@@ -73,6 +74,12 @@ void WebDavSync::sync(Mode mode) {
   client_ = new WebDavClient(target, this);
   attempt();
 }
+static QString projectionKey(const QJsonObject &payload) {
+  return QCryptographicHash::hash(
+             QJsonDocument(payload).toJson(QJsonDocument::Compact),
+             QCryptographicHash::Sha256)
+      .toHex();
+}
 void WebDavSync::attempt() {
   source_.emplace(dir_);
   if (!source_->error.isEmpty())
@@ -83,10 +90,18 @@ void WebDavSync::attempt() {
   if (!SyncModel::valid(local_))
     return finish("本机配置无效，请检查润色实例和错词本");
   warning_.clear();
-  stamp_ = QFileInfo(source_->path)
-               .lastModified()
-               .toUTC()
-               .toString(Qt::ISODateWithMs);
+  // A quick switch changes config.json's mtime, but not the pending edit.
+  auto key = projectionKey(local_);
+  stamp_ = state_.value("local_updated_at").toString();
+  if (state_.value("local_key") != key ||
+      !QDateTime::fromString(stamp_, Qt::ISODateWithMs).isValid()) {
+    stamp_ = QFileInfo(source_->path)
+                 .lastModified()
+                 .toUTC()
+                 .toString(Qt::ISODateWithMs);
+    state_["local_key"] = key;
+    state_["local_updated_at"] = stamp_;
+  }
   client_->get([this, gen = syncGen_](DavResult r) {
     if (gen != syncGen_)
       return;
@@ -168,10 +183,15 @@ void WebDavSync::received(DavResult r) {
     return finish(error);
   auto files = backups.entryList({"sync-conflict-*.json"},
                                  QDir::Files | QDir::NoSymLinks, QDir::Time);
-  for (auto file : files.mid(20))
+  files.removeAll(name);
+  for (auto file : files.mid(19))
     if (!backups.remove(file))
       return finish("无法轮转冲突副本");
   warning_ = "检测到冲突，已保留双方副本";
+  if (condition_.isEmpty() && mode_ != Force) {
+    warning_ = "冲突副本仅保存在本机。";
+    return upload();
+  }
   auto backup = [this](DavResult result) {
     if (!result.error.isEmpty() && result.status != 412)
       warning_ = "冲突副本仅保存在本机，远端备份失败";
@@ -228,7 +248,7 @@ void WebDavSync::commit() {
   if (body_.isEmpty() || !condition_.isEmpty() || mode_ == Force) {
     state_["base_payload"] = merged_;
     state_["last_etag"] = QString::fromLatin1(etag_);
-    state_["local_updated_at"] = stamp_;
+    state_["local_key"] = projectionKey(SyncModel::project(next));
     state_["last_sync_at"] =
         QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
   }
@@ -243,7 +263,7 @@ void WebDavSync::finish(QString error) {
   if (!writeOwnerOnlyFile(dir_ + "sync_state.json",
                           QJsonDocument(state_).toJson(), failure))
     error = failure;
-  bool repeat = pending_;
+  bool repeat = pending_ && error.isEmpty();
   cancel();
   if (repeat)
     sync();

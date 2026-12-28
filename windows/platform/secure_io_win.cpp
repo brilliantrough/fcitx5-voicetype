@@ -4,18 +4,11 @@
 #include <QDir>
 #include <windows.h>
 std::optional<QByteArray> readRegularFile(const QString &path, bool &exists) {
-  const auto file = QDir::toNativeSeparators(path).toStdWString();
+  QString error;
+  auto bytes = readOwnerOnlyFile(path, exists, error);
+  if (error.isEmpty())
+    return bytes;
   exists = true;
-  std::string bytes, reason;
-  if (vt::readPrivateFile(file, bytes, reason))
-    return QByteArray::fromStdString(bytes);
-  if (!vt::hasReparsePoint(file) &&
-      GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES &&
-      (GetLastError() == ERROR_FILE_NOT_FOUND ||
-       GetLastError() == ERROR_PATH_NOT_FOUND)) {
-    exists = false;
-    return QByteArray{};
-  }
   return std::nullopt;
 }
 
@@ -30,7 +23,8 @@ bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
   return true;
 }
 
-QByteArray readOwnerOnlyFile(const QString &path, bool &exists, QString &error) {
+QByteArray readOwnerOnlyFile(const QString &path, bool &exists,
+                             QString &error) {
   exists = false;
   error.clear();
   const auto file = QDir::toNativeSeparators(path).toStdWString();
@@ -55,7 +49,8 @@ QJsonObject readConfigFile(const QString &path, QString &error) {
 
 bool ensureConflictDirectory(const QString &path, QString &error) {
   std::string reason;
-  if (vt::ensureConflictDirectory(QDir::toNativeSeparators(path).toStdWString(), reason))
+  if (vt::ensureConflictDirectory(QDir::toNativeSeparators(path).toStdWString(),
+                                  reason))
     return true;
   error = QString::fromStdString(reason);
   return false;
