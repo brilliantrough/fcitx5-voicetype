@@ -298,7 +298,10 @@ QMap<QString, QByteArray> SettingsDialog::snapshot(QString &error) const {
        {fcitxPath, configDir + "ark.json", configDir + "asr.json",
         configDir + "corrections.json", configDir + "polish.enabled"}) {
     bool exists;
-    auto data = readOwnerOnlyFile(path, exists, error);
+    const bool privateFile = path == configDir + "ark.json" ||
+                             path == configDir + "asr.json";
+    auto data = privateFile ? readOwnerOnlyFile(path, exists, error)
+                            : readOwnedRegularFile(path, exists, error);
     if (!error.isEmpty()) {
       error = QFileInfo(path).fileName() + "：" + error;
       return {};

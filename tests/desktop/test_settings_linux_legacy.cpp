@@ -244,6 +244,20 @@ int main(int argc, char **argv) {
   auto ini = QByteArray("AudioDevice=mic\n") + iniText.toUtf8();
   seedPrivateFile(fcitxIni, ini);
   fail(raced);
+  const auto flag = voiceDir + "/polish.enabled";
+  if (!QFile::link(bookPath, flag))
+    qFatal("Cannot link polish flag");
+  SettingsDialog linkedFlag(settings, voiceDir, fcitxIni, true);
+  fail(linkedFlag);
+  if (!QFile::remove(flag))
+    qFatal("Cannot unlink polish flag");
+  seedPrivateFile(flag, {});
+  const auto readable = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup |
+                        QFile::ReadOther;
+  if (!QFile::setPermissions(flag, readable | QFile::WriteGroup) ||
+      !QFile::setPermissions(fcitxIni, readable) ||
+      !QFile::setPermissions(bookPath, readable))
+    qFatal("Cannot seed legacy permissions");
   SettingsDialog upgrade(settings, voiceDir, fcitxIni, true);
   enable(upgrade);
   if (!upgrade.saveAll())
@@ -254,6 +268,7 @@ int main(int argc, char **argv) {
       doc["asr"].toObject()["volcengine"].toObject()["ark_api_key"] !=
           "ark-seed" ||
       doc["polish"].toObject()["profiles"].toArray().size() != 4 ||
+      !doc["polish"].toObject()["enabled"].toBool() ||
       !QFile::exists(bookPath))
     qFatal("Migration lost legacy settings");
   seedPrivateFile(asrPath, "{");

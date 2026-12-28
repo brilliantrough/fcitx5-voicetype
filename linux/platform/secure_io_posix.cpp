@@ -48,14 +48,14 @@ bool writeOwnerOnlyFile(const QString &path, const QByteArray &data,
   return true;
 }
 
-QByteArray readOwnerOnlyFile(const QString &path, bool &exists,
-                             QString &error) {
+static QByteArray readOwnedFile(const QString &path, bool &exists,
+                                QString &error, bool ownerOnly) {
   exists = false;
   error.clear();
   const auto name = QFile::encodeName(path);
   const auto parent = QFile::encodeName(QFileInfo(path).absolutePath());
   struct stat st{};
-  error = "无法安全读取配置，请检查目录、符号链接及文件权限 (0600)";
+  error = "无法安全读取配置，请检查目录、符号链接及文件所有者";
   if (::lstat(parent.constData(), &st) != 0) {
     if (errno == ENOENT)
       error.clear();
@@ -73,15 +73,28 @@ QByteArray readOwnerOnlyFile(const QString &path, bool &exists,
   const auto cleanup = qScopeGuard([fd] { ::close(fd); });
   QFile file;
   if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-      (st.st_mode & 0777) != 0600 || st.st_uid != ::geteuid() ||
-      !file.open(fd, QIODevice::ReadOnly))
+      st.st_uid != ::geteuid() || !file.open(fd, QIODevice::ReadOnly))
     return {};
+  if (ownerOnly && (st.st_mode & 0777) != 0600) {
+    error = "私有配置文件权限必须为 0600";
+    return {};
+  }
   const auto data = file.readAll();
   if (file.error() != QFile::NoError)
     return {};
   error.clear();
   exists = true;
   return data;
+}
+
+QByteArray readOwnerOnlyFile(const QString &path, bool &exists,
+                             QString &error) {
+  return readOwnedFile(path, exists, error, true);
+}
+
+QByteArray readOwnedRegularFile(const QString &path, bool &exists,
+                                QString &error) {
+  return readOwnedFile(path, exists, error, false);
 }
 
 QJsonObject readConfigFile(const QString &path, QString &error) {
