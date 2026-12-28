@@ -80,6 +80,14 @@ static void model() {
   CHECK(shared(merge(remote, blank, remote, true, conflict))["asr"]
             .toObject()["volcengine"] ==
         shared(blank)["asr"].toObject()["volcengine"]);
+  auto configured = change(left, "id", "volc_ark");
+  auto starter = set(base, "polish_profiles",
+                     Arr{Obj{{"id", "volc_ark"}, {"api_key", ""}}});
+  auto complete = set(base, "polish_profiles", Arr{configured});
+  CHECK(merge({}, starter, complete, true, conflict) == complete && conflict);
+  CHECK(merge({}, complete, starter, false, conflict) == complete && conflict);
+  CHECK(merge(complete, starter, complete, true, conflict) == starter &&
+        !conflict);
   auto merged = merge(base, local, remote, true, conflict);
   auto result = shared(merged);
   CHECK(conflict && valid(merged) &&

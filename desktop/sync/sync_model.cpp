@@ -208,8 +208,23 @@ Obj merge(const Obj &base, const Obj &local, const Obj &remote, bool newer,
   QStringList order;
   const auto rp = byId(r, order), lp = byId(l, order), bp = byId(b, order);
   QJsonArray profiles;
+  auto starter = [](const Obj &profile) {
+    auto id = profile["id"].toString();
+    return (id == "volc_ark" || id == "openai_chat" ||
+            id == "anthropic_messages") &&
+           profile["api_key"].toString().isEmpty() &&
+           profile["model"].toString().isEmpty() &&
+           profile["base_url"].toString().isEmpty() &&
+           profile["system_prompt"].toString().isEmpty();
+  };
   for (auto id : order) {
     auto item = choose(bp[id], lp[id], rp[id]);
+    if (base.isEmpty() && lp.contains(id) && rp.contains(id)) {
+      auto leftBlank = starter(lp[id].toObject()),
+           rightBlank = starter(rp[id].toObject());
+      if (leftBlank != rightBlank)
+        item = leftBlank ? rp[id] : lp[id];
+    }
     if (!item.isUndefined())
       profiles.append(item);
   }
