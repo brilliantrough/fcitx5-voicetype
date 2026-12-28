@@ -55,10 +55,10 @@ try {
     Run cargo @('clippy', '--locked', '--all-targets', '--', '-D', 'warnings')
     Run cargo @('test', '--locked')
     Run cmake @('-S', '.', '-B', 'build-win-fixture', '-A', 'x64', '-DVOICETYPE_FIXTURE=ON', $prefix)
-    Run cmake @('--build', 'build-win-fixture', '--config', 'Release', '--target', 'check-win-session', 'test_skins', 'test_updater', 'test_settings_unified', 'test_win_preview', 'voicetype-win-fixture')
+    Run cmake @('--build', 'build-win-fixture', '--config', 'Release', '--target', 'check-win-session', 'test_skins', 'test_webdav_sync', 'test_updater', 'test_settings_unified', 'test_win_preview', 'voicetype-win-fixture')
     Run python @('-B', '-O', 'tests/windows/check_win_core.py', 'build-win-fixture/Release/check-win-session.exe')
     $env:QT_QPA_PLATFORM = 'offscreen'
-    foreach ($test in 'test_skins', 'test_updater', 'test_settings_unified', 'test_win_preview') {
+    foreach ($test in 'test_skins', 'test_webdav_sync', 'test_updater', 'test_settings_unified', 'test_win_preview') {
         Run ".\build-win-fixture\Release\$test.exe" @()
     }
     Run cmake @('-S', '.', '-B', 'build-win-release', '-A', 'x64', '-DVOICETYPE_FIXTURE=OFF', $prefix)

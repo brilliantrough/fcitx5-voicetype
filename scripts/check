@@ -28,7 +28,7 @@ printf '%s\n' '== Release plugin and Wayland bar =='
 unset CARGO_BUILD_TARGET
 cmake -B build/check -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOICETYPE_BAR=ON \
     -DCMAKE_CXX_FLAGS='-Wall -Wextra -Werror'
-cmake --build build/check --target all test_skins test_updater test_settings_unified test_settings_linux_legacy
+cmake --build build/check --target all test_skins test_webdav_sync test_updater test_settings_unified test_settings_linux_legacy
 for file in build/check/libvoicetype.so build/check/voicetype-bar; do
     if grep -aFq VT_OFFLINE_FIXTURE "$file"; then
         echo "Unexpected fixture in $file" >&2
@@ -37,7 +37,7 @@ for file in build/check/libvoicetype.so build/check/voicetype-bar; do
         [ "$?" -eq 1 ] || exit 1
     fi
 done
-for test in test_skins test_updater test_settings_unified test_settings_linux_legacy; do
+for test in test_skins test_webdav_sync test_updater test_settings_unified test_settings_linux_legacy; do
     QT_QPA_PLATFORM=offscreen "build/check/$test"
 done
 python3 -I -B -O tests/linux/check_install.py
