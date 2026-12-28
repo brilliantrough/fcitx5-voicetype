@@ -43,15 +43,8 @@ int main(int argc, char **argv) {
   // Switch to Anthropic instance (index 2), set its own key/model, and activate
   // it without clobbering VolcEngine.
   profileList->setCurrentRow(2);
-  auto edits = dlg.findChildren<QLineEdit *>();
-  QLineEdit *keyEdit = nullptr;
-  QLineEdit *modelEdit = nullptr;
-  for (auto *e : edits) {
-    if (e->placeholderText().contains("本实例独立的 API Key"))
-      keyEdit = e;
-    if (e->placeholderText().contains("claude-sonnet"))
-      modelEdit = e;
-  }
+  auto *keyEdit = dlg.findChild<QLineEdit *>("polishApiKey");
+  auto *modelEdit = dlg.findChild<QLineEdit *>("polishModel");
   if (!keyEdit || !modelEdit)
     qFatal("Missing polish instance key/model editors");
   keyEdit->setText("ant-key-2");
@@ -91,7 +84,7 @@ int main(int argc, char **argv) {
                    [&] { cleared = true; });
   dlg2.selectPage(SettingsDialog::ComparePage);
   for (auto *btn : dlg2.findChildren<QPushButton *>()) {
-    if (btn->text() == "清除本次记录") {
+    if (btn->text() == "清除") {
       btn->click();
       break;
     }
@@ -105,7 +98,7 @@ int main(int argc, char **argv) {
       profileList2->currentRow() != 2)
     qFatal("Reloading multi-profile ark.json did not restore active profile");
   for (auto *btn : dlg2.findChildren<QPushButton *>()) {
-    if (btn->text() == "+ 新建实例") {
+    if (btn->text() == "+ 新建") {
       btn->click();
       break;
     }

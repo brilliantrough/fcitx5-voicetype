@@ -41,7 +41,6 @@ private:
   QLineEdit *polishNameEdit = nullptr;
   QComboBox *polishProtoCombo = nullptr;
   QLineEdit *polishBaseUrlEdit = nullptr;
-  QLabel *polishEndpointHint = nullptr;
   QLineEdit *polishApiKeyEdit = nullptr;
   QPushButton *polishKeyToggleBtn = nullptr;
   QLineEdit *polishModelEdit = nullptr;

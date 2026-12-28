@@ -35,9 +35,8 @@ public:
 };
 
 void ComparePage::setRecentComparison(const RecentComparison &recent) {
-  compareSummaryLabel->setText(recent.summary.isEmpty()
-                                   ? QStringLiteral("暂无听写记录")
-                                   : recent.summary);
+  compareSummaryLabel->setText(
+      recent.summary.isEmpty() ? QStringLiteral("暂无记录") : recent.summary);
   compareBefore->setExtraSelections({});
   compareBefore->setPlainText(recent.raw);
   compareAfter->setPlainText(recent.committed);
@@ -58,11 +57,12 @@ ComparePage::ComparePage(const RecentComparison &recent) {
   topBar->setSpacing(8);
   compareSummaryLabel = new QLabel;
   compareSummaryLabel->setProperty("cardTitle", true);
-  auto *addPickedBtn = new QPushButton("将选中错词加入错词本");
+  auto *addPickedBtn = new QPushButton("加入错词本");
   addPickedBtn->setObjectName("addPickedBtn");
   addPickedBtn->setProperty("accentOutline", true);
   addPickedBtn->setCursor(Qt::PointingHandCursor);
-  compareClearBtn = new QPushButton("清除本次记录");
+  addPickedBtn->setToolTip("在原文中拖选错词后点击");
+  compareClearBtn = new QPushButton("清除");
   compareClearBtn->setObjectName("ghostBtn");
   compareClearBtn->setCursor(Qt::PointingHandCursor);
   topBar->addWidget(compareSummaryLabel, 1);
@@ -70,33 +70,25 @@ ComparePage::ComparePage(const RecentComparison &recent) {
   topBar->addWidget(compareClearBtn);
   cardLayout->addLayout(topBar);
 
-  auto *rawLbl =
-      new QLabel("语音识别原文 · 鼠标拖选错词后点击上方「加入错词本」");
+  auto *rawLbl = new QLabel("识别原文");
   rawLbl->setProperty("mutedText", true);
   compareBefore = new Transcript;
   compareBefore->setReadOnly(true);
   compareBefore->setUndoRedoEnabled(false);
   compareBefore->setTextInteractionFlags(Qt::NoTextInteraction);
-  compareBefore->setPlaceholderText("完成一次语音听写后，这里会显示识别原文");
+  compareBefore->setPlaceholderText("暂无内容");
 
-  auto *afterLbl = new QLabel("实际上屏文字");
+  auto *afterLbl = new QLabel("上屏文字");
   afterLbl->setProperty("mutedText", true);
   compareAfter = new QPlainTextEdit;
   compareAfter->setReadOnly(true);
   compareAfter->setUndoRedoEnabled(false);
-  compareAfter->setPlaceholderText("这里会显示最终提交到输入框的文字");
+  compareAfter->setPlaceholderText("暂无内容");
 
   cardLayout->addWidget(rawLbl);
   cardLayout->addWidget(compareBefore, 1);
   cardLayout->addWidget(afterLbl);
   cardLayout->addWidget(compareAfter, 1);
-
-  auto *privacyTip = new QLabel(
-      "隐私说明：两份文字仅在悬浮条内存中保留最近一条，不写入历史文件；取消听写"
-      "不会覆盖记录，重启悬浮条即清空。");
-  privacyTip->setProperty("mutedText", true);
-  privacyTip->setWordWrap(true);
-  cardLayout->addWidget(privacyTip);
   layout->addWidget(card, 1);
 
   setRecentComparison(recent);

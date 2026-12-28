@@ -69,7 +69,6 @@ private:
   QListWidget *navList = nullptr;
   QStackedWidget *pageStack = nullptr;
   QLabel *pageTitle = nullptr;
-  QLabel *pageSubtitle = nullptr;
   QLabel *feedbackLabel = nullptr;
   QButtonGroup *themeGroup = nullptr;
   QPushButton *saveButton = nullptr;

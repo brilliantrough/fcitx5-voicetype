@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
 #ifdef VOICETYPE_FIXTURE
   QPushButton *testPolishBtn = nullptr;
   for (auto *button : unified.findChildren<QPushButton *>())
-    if (button->text() == "测试当前实例连接")
+    if (button->text() == "测试连接")
       testPolishBtn = button;
   if (!testPolishBtn || testPolishBtn->isEnabled())
     qFatal("Fixture must disable polish network probe");

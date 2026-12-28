@@ -23,7 +23,7 @@ void testPolish(QNetworkAccessManager &network, const PolishProfile &profile,
   }
   if (!baseUrl.isEmpty() && !baseUrl.startsWith("https://") &&
       !baseUrl.startsWith("http://")) {
-    testPolishStatus->setText("Base URL 必须以 https:// 或 http:// 开头");
+    testPolishStatus->setText("接口地址必须以 https:// 或 http:// 开头");
     return;
   }
   const QString endpoint = normalizePolishEndpoint(proto, baseUrl);
@@ -74,7 +74,7 @@ void testPolish(QNetworkAccessManager &network, const PolishProfile &profile,
   }
 
   testPolishBtn->setEnabled(false);
-  testPolishStatus->setText("正在请求 " + endpoint + " …");
+  testPolishStatus->setText("正在测试…");
   auto timer = std::make_shared<QElapsedTimer>();
   timer->start();
   auto *reply =
@@ -120,8 +120,7 @@ void testPolish(QNetworkAccessManager &network, const PolishProfile &profile,
         text.remove(thinkBlock);
         text = text.trimmed();
         if (text.isEmpty()) {
-          testPolishStatus->setText(
-              "已收到 200 响应，但未解析出正文，请核对协议与模型名");
+          testPolishStatus->setText("响应为空，请检查协议和模型");
         } else {
           testPolishStatus->setText(
               QString("连接成功（%1 秒）→ %2")

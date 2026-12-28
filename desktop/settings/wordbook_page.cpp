@@ -6,7 +6,6 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonDocument>
-#include <QLabel>
 #include <QPushButton>
 #include <QSet>
 #include <QVBoxLayout>
@@ -24,15 +23,15 @@ WordBookPage::WordBookPage(const VoiceConfig &config, const QString &dir)
 
   auto *toolbar = new QHBoxLayout;
   toolbar->setSpacing(8);
-  wordBookEnabledCheck = new QCheckBox("启用本地纠错");
+  wordBookEnabledCheck = new QCheckBox("启用错词本");
   wordBookEnabledCheck->setChecked(true);
   wordSearchEdit = new QLineEdit;
-  wordSearchEdit->setPlaceholderText("搜索错词或正确写法…");
+  wordSearchEdit->setPlaceholderText("搜索词条…");
   wordSearchEdit->setMaximumWidth(220);
-  auto *addBtn = new QPushButton("添加词条");
+  auto *addBtn = new QPushButton("添加");
   addBtn->setObjectName("secondaryBtn");
   addBtn->setCursor(Qt::PointingHandCursor);
-  auto *delBtn = new QPushButton("删除所选");
+  auto *delBtn = new QPushButton("删除");
   delBtn->setObjectName("ghostBtn");
   delBtn->setCursor(Qt::PointingHandCursor);
   toolbar->addWidget(wordBookEnabledCheck);
@@ -43,7 +42,7 @@ WordBookPage::WordBookPage(const VoiceConfig &config, const QString &dir)
   cardLayout->addLayout(toolbar);
 
   wordTable = new QTableWidget(0, 2);
-  wordTable->setHorizontalHeaderLabels({"识别错词", "正确写法"});
+  wordTable->setHorizontalHeaderLabels({"错词", "正确写法"});
   wordTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   wordTable->verticalHeader()->hide();
   wordTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -51,14 +50,6 @@ WordBookPage::WordBookPage(const VoiceConfig &config, const QString &dir)
   wordTable->setAlternatingRowColors(true);
   wordTable->setShowGrid(false);
   cardLayout->addWidget(wordTable, 1);
-
-  auto *tip = new QLabel(
-      "双击单元格即可编辑。错词本只保存在本地配置，绝不发送给语音识别服务；"
-      "启用本地纠错且开启 AI "
-      "润色时，会将完整词对附在润色系统提示词中供模型结合语境参考。");
-  tip->setProperty("mutedText", true);
-  tip->setWordWrap(true);
-  cardLayout->addWidget(tip);
   layout->addWidget(card, 1);
 
   connect(wordBookEnabledCheck, &QCheckBox::toggled, this,

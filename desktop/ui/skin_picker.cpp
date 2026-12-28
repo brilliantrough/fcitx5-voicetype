@@ -1,6 +1,5 @@
 #include "skin_picker.h"
 #include "skin_store.h"
-#include <QDir>
 #include <QVBoxLayout>
 SkinPicker::SkinPicker(const QString &folder) : directory(folder) {
   auto *layout = new QVBoxLayout(this);
@@ -14,6 +13,7 @@ SkinPicker::SkinPicker(const QString &folder) : directory(folder) {
   hint.setProperty("mutedText", true);
   hint.setTextFormat(Qt::PlainText);
   hint.setWordWrap(true);
+  hint.hide();
   layout->addWidget(&hint);
   connect(&list, &QListWidget::itemClicked, this,
           [this](QListWidgetItem *item) {
@@ -33,14 +33,11 @@ void SkinPicker::reload(const QString &id) {
     item->setToolTip(entry.id);
   }
   list.setCurrentRow(catalog.selected);
-  const auto &userDir = directory;
-  const int invalid = catalog.invalid;
-  const auto folder = userDir.startsWith(QDir::homePath() + '/')
-                          ? "~" + userDir.mid(QDir::homePath().size())
-                          : userDir;
-  hint.setText(invalid ? QString("已跳过 %1 个无效皮肤文件。自定义目录：%2")
-                             .arg(invalid)
-                             .arg(folder)
-                       : "自定义皮肤目录：" + folder +
-                             "（放入符合 DESIGN.md 的 JSON 后点重新加载）");
+  if (catalog.invalid > 0) {
+    hint.setText(QString("已跳过 %1 个无效皮肤文件").arg(catalog.invalid));
+    hint.show();
+  } else {
+    hint.clear();
+    hint.hide();
+  }
 }

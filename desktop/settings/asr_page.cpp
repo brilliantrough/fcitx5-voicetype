@@ -23,12 +23,12 @@ static QPushButton *makeProviderCard(const QString &title, const QString &badge,
   btn->setCheckable(true);
   btn->setCursor(Qt::PointingHandCursor);
   btn->setProperty("asrCard", true);
-  btn->setMinimumHeight(86);
+  btn->setMinimumHeight(68);
   btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
   auto *box = new QVBoxLayout(btn);
-  box->setContentsMargins(14, 12, 14, 12);
-  box->setSpacing(6);
+  box->setContentsMargins(14, 10, 14, 10);
+  box->setSpacing(4);
 
   auto *top = new QHBoxLayout;
   top->setSpacing(8);
@@ -57,9 +57,7 @@ AsrPage::AsrPage(const VoiceConfig &config, const QString &dir)
   layout->setContentsMargins(28, 20, 28, 24);
   layout->setSpacing(14);
 
-  auto *selectCard = makeCard(
-      "语音识别服务商",
-      "预置 4 类常用流式/本地识别引擎；当前运行时默认并推荐使用火山引擎");
+  auto *selectCard = makeCard("识别引擎");
   auto *grid = new QGridLayout;
   grid->setSpacing(10);
   asrGroup = new QButtonGroup(this);
@@ -73,14 +71,10 @@ AsrPage::AsrPage(const VoiceConfig &config, const QString &dir)
     const char *desc;
   };
   const ProviderMeta providers[] = {
-      {"volcengine", "火山引擎 · 豆包流式 ASR", "已可用", true,
-       "Seed-ASR 2.0 / 1.0 双向流式识别，支持热词、标点、ITN 与两遍纠错"},
-      {"openai_realtime", "OpenAI Realtime", "即将接入", false,
-       "OpenAI Realtime WebSocket 实时转写，预置接口与模型参数"},
-      {"iflytek", "讯飞流式语音", "即将接入", false,
-       "科大讯飞实时语音听写 IAT / RTASR，预置三元组凭据配置"},
-      {"local_onnx", "本地 ONNX 引擎", "即将接入", false,
-       "离线 Sherpa-ONNX / SenseVoice / Paraformer，预置本地模型目录"},
+      {"volcengine", "火山引擎", "可用", true, "豆包流式语音识别"},
+      {"openai_realtime", "OpenAI Realtime", "即将支持", false, "实时语音转写"},
+      {"iflytek", "讯飞语音", "即将支持", false, "讯飞实时听写"},
+      {"local_onnx", "本地离线", "即将支持", false, "本地 ONNX 模型"},
   };
   for (int i = 0; i < 4; ++i) {
     const auto &p = providers[i];
@@ -110,20 +104,13 @@ AsrPage::AsrPage(const VoiceConfig &config, const QString &dir)
   asrStack = new QStackedWidget;
 
   // 0: VolcEngine
-  auto *volcCard =
-      makeCard("火山引擎配置",
-               "填写任意一个密钥即可使用；同时填写时优先尝试火山方舟 Agent "
-               "Plan（2.0），再回退豆包控制台（2.0 → 1.0）");
+  auto *volcCard = makeCard("火山引擎");
   auto *volcForm = new QFormLayout;
   volcForm->setSpacing(10);
   volcForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-  volcForm->addRow(
-      "方舟 Agent Plan Key",
-      makeSecretInput(volcArkKeyEdit, "ark-...（推荐，2.0 套餐网关）"));
-  volcForm->addRow(
-      "豆包语音 Console Key",
-      makeSecretInput(volcSpeechKeyEdit, "火山豆包语音控制台 API Key"));
-  auto *advLbl = new QLabel("高级网关覆写（可选，留空自动使用官方默认地址）");
+  volcForm->addRow("方舟 API Key", makeSecretInput(volcArkKeyEdit, "ark-..."));
+  volcForm->addRow("语音控制台 Key", makeSecretInput(volcSpeechKeyEdit, "选填"));
+  auto *advLbl = new QLabel("高级设置");
   advLbl->setProperty("sectionMini", true);
   volcForm->addRow(advLbl);
   volcPlanUrlEdit = new QLineEdit;
@@ -135,16 +122,15 @@ AsrPage::AsrPage(const VoiceConfig &config, const QString &dir)
   volcResV2Edit->setPlaceholderText(QString::fromLatin1(kDefaultVolcResV2));
   volcResV1Edit = new QLineEdit;
   volcResV1Edit->setPlaceholderText(QString::fromLatin1(kDefaultVolcResV1));
-  volcForm->addRow("Plan WebSocket URL", volcPlanUrlEdit);
-  volcForm->addRow("Speech WebSocket URL", volcSpeechUrlEdit);
+  volcForm->addRow("Plan 地址", volcPlanUrlEdit);
+  volcForm->addRow("Speech 地址", volcSpeechUrlEdit);
   volcForm->addRow("Resource ID (2.0)", volcResV2Edit);
   volcForm->addRow("Resource ID (1.0)", volcResV1Edit);
   qobject_cast<QVBoxLayout *>(volcCard->layout())->addLayout(volcForm);
   asrStack->addWidget(volcCard);
 
   // 1: OpenAI Realtime (preset)
-  auto *oaiCard = makeCard("OpenAI Realtime 预置配置",
-                           "凭据仅保存在本机配置中，适配器上线后直接生效");
+  auto *oaiCard = makeCard("OpenAI Realtime");
   auto *oaiForm = new QFormLayout;
   oaiForm->setSpacing(10);
   oaiForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
@@ -154,39 +140,35 @@ AsrPage::AsrPage(const VoiceConfig &config, const QString &dir)
   openaiAsrModelEdit->setPlaceholderText("gpt-4o-transcribe");
   openaiAsrLangEdit = new QLineEdit;
   openaiAsrLangEdit->setPlaceholderText("zh");
-  oaiForm->addRow("Realtime Endpoint", openaiAsrUrlEdit);
+  oaiForm->addRow("接口地址", openaiAsrUrlEdit);
   oaiForm->addRow("API Key", makeSecretInput(openaiAsrKeyEdit, "sk-..."));
-  oaiForm->addRow("转写模型", openaiAsrModelEdit);
-  oaiForm->addRow("默认语言", openaiAsrLangEdit);
+  oaiForm->addRow("模型", openaiAsrModelEdit);
+  oaiForm->addRow("语言", openaiAsrLangEdit);
   qobject_cast<QVBoxLayout *>(oaiCard->layout())->addLayout(oaiForm);
   asrStack->addWidget(oaiCard);
 
   // 2: iFlytek (preset)
-  auto *xfCard = makeCard(
-      "讯飞流式语音预置配置",
-      "支持讯飞开放平台语音听写（流式版）鉴权参数，保存在 0600 权限配置文件中");
+  auto *xfCard = makeCard("讯飞语音");
   auto *xfForm = new QFormLayout;
   xfForm->setSpacing(10);
   xfForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
   iflytekUrlEdit = new QLineEdit;
   iflytekUrlEdit->setPlaceholderText("wss://iat-api.xfyun.cn/v2/iat");
   iflytekAppIdEdit = new QLineEdit;
-  iflytekAppIdEdit->setPlaceholderText("控制台分配的 AppID");
+  iflytekAppIdEdit->setPlaceholderText("AppID");
   iflytekLangEdit = new QLineEdit;
   iflytekLangEdit->setPlaceholderText("zh_cn");
-  xfForm->addRow("WebSocket 地址", iflytekUrlEdit);
+  xfForm->addRow("接口地址", iflytekUrlEdit);
   xfForm->addRow("App ID", iflytekAppIdEdit);
-  xfForm->addRow("API Key", makeSecretInput(iflytekKeyEdit, "讯飞 APIKey"));
+  xfForm->addRow("API Key", makeSecretInput(iflytekKeyEdit, "API Key"));
   xfForm->addRow("API Secret",
-                 makeSecretInput(iflytekSecretEdit, "讯飞 APISecret"));
-  xfForm->addRow("语种", iflytekLangEdit);
+                 makeSecretInput(iflytekSecretEdit, "API Secret"));
+  xfForm->addRow("语言", iflytekLangEdit);
   qobject_cast<QVBoxLayout *>(xfCard->layout())->addLayout(xfForm);
   asrStack->addWidget(xfCard);
 
   // 3: Local ONNX (preset)
-  auto *onnxCard = makeCard(
-      "本地 ONNX 引擎预置配置",
-      "完全本地推理，不上传任何音频；预置模型目录与线程配置供后续本地引擎读取");
+  auto *onnxCard = makeCard("本地离线");
   auto *onnxForm = new QFormLayout;
   onnxForm->setSpacing(10);
   onnxForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
@@ -195,19 +177,19 @@ AsrPage::AsrPage(const VoiceConfig &config, const QString &dir)
       "~/.local/share/VoiceType/models/sherpa-onnx-sense-voice");
   onnxArchCombo = new QComboBox;
   onnxArchCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  onnxArchCombo->addItem("SenseVoice（中英粤日韩）", "sense_voice");
-  onnxArchCombo->addItem("Paraformer 流式中文", "paraformer");
+  onnxArchCombo->addItem("SenseVoice", "sense_voice");
+  onnxArchCombo->addItem("Paraformer", "paraformer");
   onnxArchCombo->addItem("Whisper ONNX", "whisper");
   onnxThreadsSpin = new QSpinBox;
   onnxThreadsSpin->setRange(1, 16);
   onnxThreadsSpin->setValue(4);
   onnxDeviceCombo = new QComboBox;
   onnxDeviceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  onnxDeviceCombo->addItem("CPU（通用兼容）", "cpu");
+  onnxDeviceCombo->addItem("CPU", "cpu");
   onnxDeviceCombo->addItem("CUDA GPU", "cuda");
   onnxForm->addRow("模型目录", onnxDirEdit);
-  onnxForm->addRow("模型架构", onnxArchCombo);
-  onnxForm->addRow("推理线程数", onnxThreadsSpin);
+  onnxForm->addRow("模型", onnxArchCombo);
+  onnxForm->addRow("线程数", onnxThreadsSpin);
   onnxForm->addRow("计算设备", onnxDeviceCombo);
   qobject_cast<QVBoxLayout *>(onnxCard->layout())->addLayout(onnxForm);
   asrStack->addWidget(onnxCard);
@@ -291,11 +273,10 @@ void AsrPage::updateAsrUi(const QString &provider) {
     asrPlannedBanner->hide();
   } else {
     const QString name = provider == "openai_realtime" ? "OpenAI Realtime"
-                         : provider == "iflytek"       ? "讯飞流式语音"
-                                                       : "本地 ONNX 引擎";
+                         : provider == "iflytek"       ? "讯飞语音"
+                                                       : "本地离线";
     asrPlannedText->setText(
-        QString("「%1」已预置配置项，适配器尚未接入。您可以先保存配置；"
-                "日常听写请切回「火山引擎」，您的火山引擎密钥会被完整保留。")
+        QString("「%1」暂未接入，可先保存配置；日常听写请切回火山引擎。")
             .arg(name));
     asrPlannedBanner->show();
   }
@@ -316,10 +297,10 @@ bool AsrPage::saveAsrJson(QString &error, QJsonObject *config) {
     }
     return true;
   };
-  if (!checkWs(volcPlanUrlEdit->text(), "Plan WebSocket URL") ||
-      !checkWs(volcSpeechUrlEdit->text(), "Speech WebSocket URL") ||
-      !checkWs(openaiAsrUrlEdit->text(), "OpenAI Realtime Endpoint") ||
-      !checkWs(iflytekUrlEdit->text(), "讯飞 WebSocket 地址"))
+  if (!checkWs(volcPlanUrlEdit->text(), "Plan 地址") ||
+      !checkWs(volcSpeechUrlEdit->text(), "Speech 地址") ||
+      !checkWs(openaiAsrUrlEdit->text(), "OpenAI Realtime 接口地址") ||
+      !checkWs(iflytekUrlEdit->text(), "讯飞接口地址"))
     return false;
 
   QJsonObject doc{

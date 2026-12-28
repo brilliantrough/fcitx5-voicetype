@@ -38,7 +38,7 @@ QuickMenuPanel::QuickMenuPanel(QWidget &host, const QuickMenuState &state)
   auto *hl = new QHBoxLayout(headRow);
   hl->setContentsMargins(6, 2, 2, 4);
   hl->setSpacing(6);
-  auto *title = new QLabel("VoiceType 快捷设置");
+  auto *title = new QLabel("VoiceType");
   title->setObjectName("menuTitle");
   auto *statusDot = new QLabel(!state.online ? "离线" : "就绪");
   statusDot->setProperty("pill", !state.online ? "off" : "on");
@@ -60,13 +60,13 @@ QuickMenuPanel::QuickMenuPanel(QWidget &host, const QuickMenuState &state)
   // Quick toggles
   const bool polishOn = state.polish;
   auto *polishRow =
-      addToggleMenuRow("AI 文本润色", polishOn, polishOn ? "已开启" : "已关闭");
+      addToggleMenuRow("AI 润色", polishOn, polishOn ? "已开启" : "已关闭");
   connect(polishRow, &QPushButton::clicked, this,
           &QuickMenuPanel::polishRequested);
   const auto wbState = state.wordBook;
   const bool wbOn = wbState.value_or(false);
   auto *wbRow = addToggleMenuRow(
-      "本地错词本", wbOn, !wbState ? "配置异常" : (wbOn ? "已开启" : "已关闭"));
+      "错词本", wbOn, !wbState ? "配置异常" : (wbOn ? "已开启" : "已关闭"));
   wbRow->setObjectName("wordBookToggle");
   connect(wbRow, &QPushButton::clicked, this,
           &QuickMenuPanel::wordBookRequested);
@@ -75,7 +75,7 @@ QuickMenuPanel::QuickMenuPanel(QWidget &host, const QuickMenuState &state)
   const auto &profiles = state.profiles;
   if (!profiles.isEmpty()) {
     addMenuDivider();
-    auto *sec = new QLabel("润色模型实例");
+    auto *sec = new QLabel("润色实例");
     sec->setProperty("section", true);
     quickMenuBody->addWidget(sec);
     for (const auto &p : profiles) {
@@ -118,7 +118,7 @@ QuickMenuPanel::QuickMenuPanel(QWidget &host, const QuickMenuState &state)
   auto *cmpLayout = new QHBoxLayout(cmpBtn);
   cmpLayout->setContentsMargins(8, 4, 8, 4);
   cmpLayout->setSpacing(8);
-  auto *cmpLbl = new QLabel("最近听写对比");
+  auto *cmpLbl = new QLabel("听写对比");
   auto *cmpMeta = new QLabel(fm.elidedText(rawSummary, Qt::ElideRight, 138));
   cmpMeta->setProperty("muted", true);
   cmpLayout->addWidget(cmpLbl);
@@ -136,7 +136,7 @@ QuickMenuPanel::QuickMenuPanel(QWidget &host, const QuickMenuState &state)
           &QuickMenuPanel::updateRequested);
   quickMenuBody->addWidget(updateBtn);
 
-  auto *settingsBtn = new QPushButton("详细设置…");
+  auto *settingsBtn = new QPushButton("设置…");
   settingsBtn->setObjectName("openSettingsBtn");
   settingsBtn->setFocusPolicy(Qt::NoFocus);
   settingsBtn->setCursor(Qt::PointingHandCursor);

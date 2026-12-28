@@ -23,7 +23,7 @@ SettingsDialog::SettingsDialog(QSettings &barSettings,
       source(voiceConfigDir), fcitxPath(fcitxConfigPath), online(pluginOnline) {
   if (!configDir.endsWith('/'))
     configDir += '/';
-  setWindowTitle("VoiceType · 语音输入设置");
+  setWindowTitle("VoiceType 设置");
   resize(920, 650);
   setMinimumSize(780, 560);
   themeMode = source.theme(settings);
@@ -54,14 +54,10 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   auto *header = new QFrame;
   header->setObjectName("pageHeader");
   auto *headerLayout = new QVBoxLayout(header);
-  headerLayout->setContentsMargins(28, 18, 28, 14);
-  headerLayout->setSpacing(3);
+  headerLayout->setContentsMargins(28, 16, 28, 14);
   pageTitle = new QLabel;
   pageTitle->setObjectName("pageTitle");
-  pageSubtitle = new QLabel;
-  pageSubtitle->setProperty("mutedText", true);
   headerLayout->addWidget(pageTitle);
-  headerLayout->addWidget(pageSubtitle);
   rightLayout->addWidget(header);
 
   // Stacked pages
@@ -146,7 +142,7 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   auto *cancelBtn = new QPushButton("取消");
   cancelBtn->setObjectName("secondaryBtn");
   cancelBtn->setCursor(Qt::PointingHandCursor);
-  saveButton = new QPushButton("保存并应用");
+  saveButton = new QPushButton("保存");
   saveButton->setObjectName("primaryBtn");
   saveButton->setCursor(Qt::PointingHandCursor);
   footerLayout->addWidget(cancelBtn);
@@ -161,28 +157,11 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
       accept();
   });
 
-  static const std::pair<const char *, const char *> headers[] = {
-      {"常规与听写",
-       "配置触发快捷键、麦克风设备、专业热词与识别上下文，保存后自动重载"},
-      {"语音识别 (ASR)",
-       "选择流式语音识别引擎并管理服务商密钥；当前默认使用火"
-       "山引擎豆包流式识别"},
-      {"AI 文本润色",
-       "支持火山方舟、OpenAI Chat Completions 与 Anthropic Messages "
-       "协议，可接入思考链推理模型"},
-      {"个人错词本",
-       "针对常被误识别的专有名词进行本地纠错，并在开启润色时附带为上下文参考"},
-      {"听写对比",
-       "对照最近一次语音识别原文与实际上屏文字（仅存内存），拖选错"
-       "词可一键加入错词本"},
-      {"外观与皮肤", "实时预览并切换桌面悬浮条皮肤，查看常用听写操作说明"},
-  };
   connect(navList, &QListWidget::currentRowChanged, this, [this](int row) {
     if (row < 0 || row >= pageStack->count())
       return;
     pageStack->setCurrentIndex(row);
-    pageTitle->setText(QString::fromUtf8(headers[row].first));
-    pageSubtitle->setText(QString::fromUtf8(headers[row].second));
+    pageTitle->setText(navList->item(row)->text());
   });
   navList->setCurrentRow(0);
 }
@@ -222,15 +201,15 @@ QWidget *SettingsDialog::buildSidebar() {
   navList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   navList->setIconSize(QSize(18, 18));
   navList->setSpacing(3);
-  for (const auto *label : {"常规与听写", "语音识别", "AI 润色", "个人错词本",
-                            "听写对比", "外观与皮肤"}) {
+  for (const auto *label :
+       {"常规", "语音识别", "AI 润色", "错词本", "听写对比", "外观"}) {
     auto *item = new QListWidgetItem(QString::fromUtf8(label), navList);
     item->setSizeHint(QSize(186, 38));
   }
   layout->addWidget(navList, 1);
 
   // Bottom theme switcher
-  auto *themeTitle = new QLabel("界面外观");
+  auto *themeTitle = new QLabel("主题");
   themeTitle->setProperty("sectionMini", true);
   layout->addWidget(themeTitle);
 
@@ -271,14 +250,6 @@ QWidget *SettingsDialog::buildSidebar() {
             });
   }
   layout->addWidget(seg);
-
-  const auto shortDir = configDir.startsWith(QDir::homePath() + '/')
-                            ? "~" + configDir.mid(QDir::homePath().size())
-                            : configDir;
-  auto *dirHint = new QLabel("配置目录：" + shortDir);
-  dirHint->setProperty("mutedText", true);
-  dirHint->setWordWrap(true);
-  layout->addWidget(dirHint);
   return rail;
 }
 
