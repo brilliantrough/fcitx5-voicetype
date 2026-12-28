@@ -1,6 +1,8 @@
-#include "config/voice_config.h"
+#include "config/secure_io.h"
+#include "sync/sync_model.h"
 #include "sync/webdav_sync.h"
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -12,10 +14,90 @@
     if (!(x))                                                                  \
       qFatal("line %d: %s", __LINE__, #x);                                     \
   } while (false)
-
+using Obj = QJsonObject;
+using Arr = QJsonArray;
+static Obj shared(const Obj &o) { return o["shared"].toObject(); }
+static Obj change(Obj obj, QString key, QJsonValue v) {
+  obj[key] = v;
+  return obj;
+}
+static Obj set(Obj doc, QString key, QJsonValue v) {
+  return change(doc, "shared", change(shared(doc), key, v));
+}
+static void model() {
+  using namespace SyncModel;
+  Obj root{{"general", Obj{{"audio_device", "secret"},
+                           {"hotwords", Arr{"keep", "removed"}}}},
+           {"polish", Obj{{"enabled", true}, {"active_profile", "secret"}}},
+           {"ui", Obj{{"skin", "secret"}, {"settings_theme", "secret"}}},
+           {"asr", Obj{{"provider", "secret"},
+                       {"local_onnx", Obj{{"model_dir", "secret"},
+                                          {"device", "secret"},
+                                          {"threads", 7},
+                                          {"architecture", "a"}}}}}};
+  const auto base = project(root);
+  CHECK(!QJsonDocument(base).toJson().contains("secret") && valid(base));
+  auto left = Obj{{"id", "custom-1"},
+                  {"base_url", "left"},
+                  {"api_key", "a"},
+                  {"model", "m"}};
+  auto right = Obj{{"id", "custom-1"}, {"base_url", "right"}, {"api_key", "b"}};
+  const auto lp = set(base, "polish_profiles", Arr{left}),
+             rp = set(base, "polish_profiles", Arr{right});
+  bool conflict;
+  CHECK(merge(base, lp, rp, true, conflict) == lp && conflict);
+  CHECK(merge(base, lp, rp, false, conflict) == rp && conflict);
+  CHECK(!valid(set(base, "polish_profiles", Arr{left, left})) &&
+        !valid(set(base, "polish_profiles", Arr{Obj{}})));
+  auto local = set(
+      lp, "asr",
+      Obj{{"volcengine", Obj{{"speech_url", "one"}, {"speech_api_key", "a"}}}});
+  auto remote = set(
+      rp, "asr",
+      Obj{{"volcengine", Obj{{"speech_url", "two"}, {"speech_api_key", "b"}}},
+          {"iflytek", Obj{{"app_id", "xf"}}}});
+  remote = set(remote, "corrections_words", Obj{{"Foo", "bar"}});
+  local = set(local, "corrections_words", Obj{{"foo", "baz"}});
+  remote["platforms"] =
+      Obj{{"windows", Obj{{"hotkey", "F8"}}}, {"linux", Obj{{"future", true}}}};
+  remote["extension"] = 123;
+  remote = set(remote, "hotwords", Arr{"keep", "removed", "other"});
+  local = set(local, "hotwords", Arr{"keep", "mine"});
+  auto merged = merge(base, local, remote, true, conflict);
+  auto result = shared(merged);
+  CHECK(conflict && valid(merged) &&
+        merged["platforms"] == remote["platforms"] &&
+        merged["extension"] == 123);
+  CHECK(result["asr"].toObject()["volcengine"] ==
+        shared(local)["asr"].toObject()["volcengine"]);
+  CHECK(result["asr"].toObject()["iflytek"].toObject()["app_id"] == "xf");
+  CHECK(result["corrections_words"] == shared(local)["corrections_words"]);
+  CHECK(result["hotwords"].toArray() == Arr({"keep", "other", "mine"}));
+  CHECK(
+      !valid(set(base, "corrections_words", Obj{{"Foo", "a"}, {"foo", "b"}})));
+  CHECK(!valid(set(base, "corrections_words", Obj{{"!", "b"}})) &&
+        !valid(set(base, "corrections_words", Obj{{"a", "a"}})));
+  auto installed = SyncModel::apply(
+      root, set(base, "polish_profiles", Arr{Obj{{"id", "blank"}}, left}));
+  CHECK(installed["polish"].toObject()["active_profile"] == "custom-1" &&
+        installed["polish"].toObject()["enabled"].toBool());
+  CHECK(installed["asr"] == root["asr"] &&
+        installed["general"].toObject()["audio_device"] == "secret");
+  CHECK(!SyncModel::apply(root, base)["polish"].toObject()["enabled"].toBool());
+  CHECK(conflictName("a", "2025-01-01T00:00:00Z") !=
+        conflictName("b", "2025-01-01T00:00:00Z"));
+#ifdef Q_OS_WIN
+  for (auto key : {"hotkey", "injection_mode", "preview_position"})
+    CHECK(
+        !valid(change(base, "platforms", Obj{{"windows", Obj{{key, "???"}}}})));
+#endif
+}
 struct Mock : QTcpServer {
-  QByteArray data;
-  int puts = 0;
+  QByteArray data, tag = "\"0\"", redirect;
+  int gets = 0, puts = 0, copies = 0, prop = 207, mk = 201, options = 0,
+      failures = 0, code = 0, requests = 0;
+  bool force = false, stall = false;
+  std::function<void()> onGet;
   Mock() {
     CHECK(listen(QHostAddress::LocalHost));
     connect(this, &QTcpServer::newConnection, this, [this] {
@@ -26,57 +108,219 @@ struct Mock : QTcpServer {
                 auto end = buf.indexOf("\r\n\r\n");
                 if (end < 0)
                   return;
-                auto header = buf.left(end).toLower();
-                auto body = buf.mid(end + 4);
-                for (auto line : header.split('\n'))
+                auto h = buf.left(end).toLower(), body = buf.mid(end + 4);
+                for (auto line : h.split('\n'))
                   if (line.startsWith("content-length:") &&
                       line.mid(15).trimmed().toInt() > body.size())
                     return;
+                ++requests;
+                CHECK(h.contains("authorization: basic "));
                 int status = 200;
-                QByteArray out;
-                if (header.startsWith("put ")) {
-                  CHECK(header.contains("if-none-match: *"));
-                  ++puts;
-                  data = body;
-                  status = 201;
-                } else if (data.isEmpty())
-                  status = 404;
-                else
-                  out = data;
+                QByteArray out, extra;
+                if (h.startsWith("propfind ")) {
+                  CHECK(h.contains("depth: 0"));
+                  status = prop;
+                } else if (h.startsWith("options "))
+                  ++options;
+                else if (h.startsWith("mkcol ")) {
+                  CHECK(h.contains("/ http"));
+                  status = mk;
+                } else if (h.startsWith("put ")) {
+                  if (h.contains("/conflicts/")) {
+                    CHECK(h.contains("if-none-match: *"));
+                    ++copies;
+                    status = 412;
+                  } else {
+                    ++puts;
+                    if (data.isEmpty())
+                      CHECK(h.contains("if-none-match: *"));
+                    else if (force)
+                      CHECK(!h.contains("if-match:"));
+                    else
+                      CHECK(h.contains("if-match: " + tag));
+                    if (failures > 0) {
+                      --failures;
+                      status = 412;
+                    } else {
+                      data = body;
+                      tag = "\"" + QByteArray::number(puts) + "\"";
+                      status = 201;
+                    }
+                  }
+                } else {
+                  CHECK(h.startsWith("get "));
+                  ++gets;
+                  if (stall)
+                    return;
+                  if (onGet)
+                    std::exchange(onGet, {})();
+                  if (!redirect.isEmpty()) {
+                    extra = "Location: " + redirect + "\r\n";
+                    status = 302;
+                  } else if (code)
+                    status = code;
+                  else if (data.isEmpty())
+                    status = 404;
+                  else
+                    out = data;
+                }
+                if (!tag.isEmpty())
+                  extra += "ETag: " + tag + "\r\n";
                 s->write("HTTP/1.1 " + QByteArray::number(status) +
-                         " Test\r\nConnection: close\r\nContent-Length: " +
+                         " Test\r\n" + extra +
+                         "Connection: close\r\nContent-Length: " +
                          QByteArray::number(out.size()) + "\r\n\r\n" + out);
                 s->disconnectFromHost();
               });
     });
   }
+  Obj config() const {
+    return {{"webdav_schema_version", 1},
+            {"base_url", QString("http://127.0.0.1:%1").arg(serverPort())},
+            {"enabled", true},
+            {"auto_sync", true},
+            {"remote_dir", "/VoiceType"},
+            {"username", "test"},
+            {"password", ""},
+            {"allow_insecure_http", true}};
+  }
 };
-
+static void write(QString path, Obj o) {
+  QString error;
+  CHECK(writeOwnerOnlyFile(path, QJsonDocument(o).toJson(), error));
+}
+static QString run(WebDavSync &sync,
+                   WebDavSync::Mode mode = WebDavSync::Automatic) {
+  QEventLoop loop;
+  QString result;
+  bool finished = false;
+  QObject::connect(&sync, &WebDavSync::finished, &loop, [&](QString e) {
+    result = e;
+    finished = true;
+    loop.quit();
+  });
+  QTimer::singleShot(20000, &loop, [] { qFatal("timeout"); });
+  sync.sync(mode);
+  if (!finished)
+    loop.exec();
+  return result;
+}
+static void edit(QString dir, QString key, QJsonValue v) {
+  VoiceConfig src(dir);
+  QString error;
+  auto next = src.root;
+  next["general"] = change(next["general"].toObject(), key, v);
+  CHECK(src.save(next, error));
+}
+static void protocol() {
+  Mock m, other;
+  QString error;
+  auto s = m.config();
+  auto t = DavTarget::parse(s, error);
+  CHECK(error.isEmpty());
+  for (auto url :
+       {"http://example.org", "ftp://127.0.0.1", "https://a:b@127.0.0.1"})
+    CHECK(DavTarget::parse(change(s, "base_url", url), error).key.isEmpty());
+  CHECK(DavTarget::parse(change(s, "allow_insecure_http", false), error)
+            .key.isEmpty());
+  CHECK(DavTarget::parse(change(s, "remote_dir", "/%2e%2e/a"), error)
+            .key.isEmpty());
+#ifdef VOICETYPE_FIXTURE
+  CHECK(DavTarget::parse(change(s, "base_url", "https://example.org"), error)
+            .key.isEmpty());
+#else
+  CHECK(!DavTarget::parse(change(s, "base_url", "http://192.168.1.1"), error)
+             .key.isEmpty());
+#endif
+  WebDavClient client(t);
+  QEventLoop loop;
+  auto ok = [&](DavResult r) {
+    CHECK(r.error.isEmpty());
+    loop.quit();
+  };
+  m.prop = 405;
+  client.test(ok);
+  loop.exec();
+  CHECK(m.options == 1);
+  m.prop = 207;
+  for (int status : {201, 405, 409, 403, 301}) {
+    m.mk = status;
+    client.ensureCollections(false, ok);
+    loop.exec();
+  }
+  QTemporaryDir a, b;
+  WebDavSync one(a.path()), two(b.path());
+  for (auto dir : {a.path(), b.path()}) {
+    write(dir + "/webdav.json", s);
+    write(dir + "/config.json", {{"schema_version", 1}});
+  }
+  edit(a.path(), "context", "hello");
+  CHECK(run(one).isEmpty() && m.puts == 1);
+  CHECK(run(two).isEmpty());
+  CHECK(VoiceConfig(b.path()).root["general"].toObject()["context"] == "hello");
+  CHECK(run(one).isEmpty() && m.puts == 1);
+  edit(b.path(), "hotwords", Arr{"other"});
+  m.failures = 1;
+  int gets = m.gets;
+  CHECK(run(two).isEmpty() && m.gets == gets + 2);
+  m.onGet = [&] { edit(a.path(), "audio_device", "local"); };
+  gets = m.gets;
+  CHECK(run(one).isEmpty() && m.gets == gets + 2);
+  auto g = VoiceConfig(a.path()).root["general"].toObject();
+  CHECK(g["audio_device"] == "local" &&
+        g["hotwords"].toArray() == Arr{"other"});
+  auto before = WebDavSync::state(a.path(), error);
+  m.failures = 2;
+  gets = m.gets;
+  edit(a.path(), "context", "new");
+  CHECK(run(one).contains("412") && m.gets == gets + 2);
+  CHECK(WebDavSync::state(a.path(), error)["base_payload"] ==
+        before["base_payload"]);
+  int puts = m.puts;
+  m.tag = "W/\"1\"";
+  CHECK(run(one).isEmpty() && m.puts == puts);
+  m.tag.clear();
+  CHECK(run(one).isEmpty() && m.puts == puts);
+  m.force = true;
+  CHECK(run(one, WebDavSync::Force).isEmpty() && m.puts == puts + 1);
+  m.force = false;
+  edit(b.path(), "context", "different");
+  CHECK(run(two).isEmpty() && m.copies == 1);
+  QDir backups(b.filePath("conflicts"));
+  CHECK(backups.entryList(QDir::Files).size() == 1);
+  bool exists;
+  readOwnerOnlyFile(backups.filePath(backups.entryList(QDir::Files).first()),
+                    exists, error);
+  CHECK(exists && error.isEmpty());
+  CHECK(run(one).isEmpty());
+  puts = m.puts;
+  CHECK(run(two).isEmpty() && m.puts == puts);
+  m.redirect = other.config()["base_url"].toString().toUtf8();
+  CHECK(run(one).contains("重定向") && !other.requests);
+  m.redirect = "/loop";
+  gets = m.gets;
+  CHECK(run(one).contains("重定向") && m.gets == gets + 4);
+  m.redirect.clear();
+  m.code = 401;
+  CHECK(run(one).contains("401"));
+  m.code = 0;
+  auto old = m.data;
+  m.data = R"({"sync_schema_version":2})";
+  CHECK(!run(one).isEmpty());
+  m.data = QByteArray(WebDavClient::limit + 1, 'x');
+  CHECK(run(one).contains("4 MiB"));
+  m.data = old;
+  m.onGet = [&] { write(a.filePath("webdav.json"), other.config()); };
+  CHECK(!run(one).isEmpty());
+  CHECK(run(one).isEmpty() && other.puts == 1 &&
+        WebDavSync::state(a.path(), error)["target_key"] !=
+            before["target_key"]);
+  other.stall = true;
+  CHECK(run(one).contains("超时"));
+}
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
-  Mock server;
-  QTemporaryDir a, b;
-  QString error;
-  CHECK(VoiceConfig(a.path()).save(
-      {{"schema_version", 1}, {"general", QJsonObject{{"context", "hello"}}}},
-      error));
-  CHECK(VoiceConfig(b.path()).save({{"schema_version", 1}}, error));
-  auto run = [&](QString path) {
-    WebDavSync client(path);
-    QEventLoop loop;
-    QObject::connect(&client, &WebDavSync::finished, &loop, [&](QString e) {
-      CHECK(e.isEmpty());
-      loop.quit();
-    });
-    QTimer::singleShot(5000, &loop, [] { qFatal("timeout"); });
-    client.sync(QUrl(QString("http://127.0.0.1:%1/voicetype-sync.json")
-                         .arg(server.serverPort())));
-    loop.exec();
-  };
-  run(a.path());
-  CHECK(server.puts == 1);
-  run(b.path());
-  CHECK(VoiceConfig(b.path()).root["general"].toObject()["context"] == "hello");
-  run(a.path());
-  CHECK(server.puts == 1);
+  model();
+  protocol();
+  qInfo("PASS: WebDAV merge and loopback protocol");
 }
