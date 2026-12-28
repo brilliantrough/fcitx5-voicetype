@@ -497,6 +497,9 @@ def main():
                         f'positive control focus failed: {f_ok}')
                 pipe_request({'cmd': 'press'})
                 wait_for(lambda: pipe_request({'cmd': 'status'})['mode'] == 'recording', desc='recording mode')
+                busy = pipe_request({'cmd': 'reload'})
+                require(busy['mode'] == 'recording' and busy['reloadPending'], 'reload interrupted dictation')
+
                 def wait_preview_draft():
                     st_now = pipe_request({'cmd': 'status'})
                     if st_now['previewVisible'] and st_now['previewText'] == 'draft':
@@ -515,6 +518,7 @@ def main():
                         f'caret preview did not anchor near edit_1: prev={prev_rect.left, prev_rect.top, prev_rect.right, prev_rect.bottom} edit={edit_rect.left, edit_rect.top, edit_rect.right, edit_rect.bottom}')
                 pipe_request({'cmd': 'finish'})
                 wait_for(lambda: pipe_request({'cmd': 'status'})['deliveries'] == 1, desc='unicode delivery 1')
+                wait_for(lambda: not pipe_request({'cmd': 'status'})['reloadPending'], desc='idle reload')
                 st_after = pipe_request({'cmd': 'status'})
                 require(st_after['previewVisible'] is False and st_after['previewText'] == '',
                         f'preview did not clear after delivery: {st_after}')

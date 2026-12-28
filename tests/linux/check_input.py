@@ -99,9 +99,23 @@ with fixture as core, subprocess.Popen([
         key(ord('x'), True)
         blocked.unlink()
         tap(f8)
-        assert control() == ('recording',)
+        original = config.read_text()
+
+        def reload_config(text):
+            config.write_text(text)
+            call(frontend, '/controller', 'org.fcitx.Fcitx.Controller1', 'ReloadAddonConfig',
+                 GLib.Variant('(s)', ['voicetype']))
+
+        reload_config('AudioDevice=changed\n' + original.replace('0=F8', '0=F9'))
+        if control() != ('recording',):
+            raise SystemExit('ReloadAddonConfig interrupted dictation')
         assert key(enter) and key(enter, flags=1 << 31) and key(enter, True)
         check(1)
+        tap(f8 + 1)
+        if control() != ('recording',):
+            raise SystemExit('deferred F9 binding was not applied at idle')
+        tap(esc)
+        reload_config(original)
         assert not key(enter)
         key(enter, True)
         assert key(f8)

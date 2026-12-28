@@ -47,6 +47,7 @@ VoiceType::VoiceType(Instance *instance) : instance_(instance) {
 }
 
 VoiceType::~VoiceType() {
+  pendingReload_ = false;
   stop();
   vt_mic_free(mic_);
   releaseSlot();
@@ -54,6 +55,11 @@ VoiceType::~VoiceType() {
 }
 
 void VoiceType::reloadConfig() {
+  if (mode_ != Mode::Idle) {
+    pendingReload_ = true;
+    return;
+  }
+  pendingReload_ = false;
   readAsIni(config_, CONF_PATH);
   updateMicrophone();
   FCITX_INFO() << "voicetype: hotkeys " << Key::keyListToString(*config_.hotkey)
@@ -63,7 +69,7 @@ void VoiceType::reloadConfig() {
 void VoiceType::setConfig(const RawConfig &raw) {
   config_.load(raw, true);
   safeSaveAsIni(config_, CONF_PATH);
-  updateMicrophone();
+  reloadConfig();
 }
 
 void VoiceType::updateMicrophone() {
@@ -71,7 +77,6 @@ void VoiceType::updateMicrophone() {
                                          config_.speechApiKey->c_str());
   if (enabled && mic_ && device_ == *config_.audioDevice)
     return;
-  stop();
   vt_mic_free(mic_);
   device_ = *config_.audioDevice;
   mic_ = enabled ? vt_mic_new(device_.c_str()) : nullptr;
@@ -233,6 +238,8 @@ void VoiceType::stop() {
   session_ = nullptr;
   ctx_.reset();
   mode_ = Mode::Idle;
+  if (pendingReload_)
+    reloadConfig();
   changed(state());
   clearPanel();
   partial_.clear();

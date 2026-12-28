@@ -1,5 +1,8 @@
 #include "config/quick_ops.h"
 #include "linux/bar/bar_position.h"
+#include "linux/bar/standalone_settings.h"
+#include "settings/platform_hooks.h"
+#include <QDBusReply>
 #include "settings/settings_dialog.h"
 #include "ui/quick_menu_panel.h"
 #include "ui/skin_store.h"
@@ -27,6 +30,20 @@
 using Layer = LayerShellQt::Window;
 static const QString service = QStringLiteral("org.fcitx.VoiceType");
 static const QString path = QStringLiteral("/VoiceType");
+
+static bool fcitxIdle() {
+  auto bus = QDBusConnection::sessionBus();
+  QDBusReply<QString> state = bus.call(
+      QDBusMessage::createMethodCall(service, path, service, "State"),
+      QDBus::Block, 500);
+  if (state.isValid())
+    return state.value() == "idle";
+  auto query = QDBusMessage::createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                               "org.freedesktop.DBus", "NameHasOwner");
+  query << service;
+  QDBusReply<bool> owner = bus.call(query, QDBus::Block, 500);
+  return owner.isValid() && !owner.value();
+}
 
 class Bar : public QWidget {
   Q_OBJECT
@@ -57,6 +74,7 @@ class Bar : public QWidget {
 
   SkinStore skins{settings, config};
   QPointer<SettingsDialog> activeSettings;
+  WebDavSync cloud{config};
   vt::UpdateManager updater{settings, this};
 
   void syncBarLabels() {
@@ -295,6 +313,12 @@ public:
       : QWidget(nullptr, Qt::FramelessWindowHint |
                              Qt::WindowDoesNotAcceptFocus | Qt::Tool) {
     setupBarWindow(*this);
+    cloud.canApply = [this] { return !activeSettings && fcitxIdle(); };
+    connect(&cloud, &WebDavSync::applied, this, [this] {
+      notifyFcitxReload();
+      resizeBar();
+    });
+    QTimer::singleShot(2000, this, [this] { cloud.sync(); });
     setCursor(Qt::PointingHandCursor);
     preview.installEventFilter(this);
     auto watchScreen = [this](QScreen *s) {
@@ -385,6 +409,7 @@ private:
     SettingsDialog dialog(settings, config, fcitxConfig, view.mode != "offline",
                           recent);
     activeSettings = &dialog;
+    connect(&dialog, &SettingsDialog::syncRequested, &cloud, &WebDavSync::sync);
     connect(&dialog, &SettingsDialog::skinChanged, &skins, &SkinStore::reload);
     connect(&dialog, &SettingsDialog::comparisonCleared, this, [this] {
       recent = {};
@@ -512,7 +537,10 @@ int main(int argc, char **argv) {
         QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     SettingsDialog dialog(settings, cfg + "/VoiceType/",
                           cfg + "/fcitx5/conf/voicetype.conf", pluginUp);
-    dialog.exec();
+    WebDavSync cloud(cfg + "/VoiceType/");
+    cloud.canApply = fcitxIdle;
+    QObject::connect(&cloud, &WebDavSync::applied, notifyFcitxReload);
+    runStandaloneSettings(dialog, cloud);
     return 0;
   }
   if (!app.platformName().startsWith("wayland"))

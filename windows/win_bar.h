@@ -56,6 +56,8 @@ private:
   QSettings prefs_;
   SkinStore skins_;
   QPointer<SettingsDialog> settings_;
+  WebDavSync cloud_{dir_};
+  bool pendingReload_ = false;
   FloatingWindow menu_;
   WinPreview preview_;
   QMenu trayMenu_;

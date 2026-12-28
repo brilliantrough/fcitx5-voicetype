@@ -101,9 +101,14 @@ WinBar::WinBar(const QString &dir)
           });
   connect(&updater_, &UpdateManager::restartRequiredForUpdate, qApp,
           &QApplication::quit);
+  cloud_.canApply = [this] {
+    return controller_.mode() == HookMode::Idle && !settings_;
+  };
+  connect(&cloud_, &WebDavSync::applied, this, &WinBar::reload);
   reload();
   tray_.show();
 #ifndef VOICETYPE_FIXTURE
+  QTimer::singleShot(2000, this, [this] { cloud_.sync(); });
   if (prefs_.value("updates/autoCheck", true).toBool()) {
     QTimer::singleShot(5000, this, [this] { updater_.checkForUpdates(true); });
   }
@@ -117,6 +122,9 @@ WinBar::~WinBar() {
 }
 
 void WinBar::reload() {
+  pendingReload_ = controller_.mode() != HookMode::Idle;
+  if (pendingReload_)
+    return;
   const VoiceConfig config(dir_);
   const auto general = config.root["general"].toObject();
   const auto hotkeyText = general["hotkey"].toString("F8").trimmed();
@@ -258,6 +266,8 @@ void WinBar::changed(HookMode mode) {
     clock_.stop();
   }
   if (mode == HookMode::Idle) {
+    if (pendingReload_)
+      QTimer::singleShot(0, this, &WinBar::reload);
     previewText_.clear();
     preview_.clearAndHide();
     preview_.setAnchor({});
@@ -308,6 +318,7 @@ void WinBar::openSettings(SettingsDialog::Page page) {
   if (!settings_) {
     settings_ = new SettingsDialog(prefs_, dir_, {}, ready_, recent_);
     settings_->setAttribute(Qt::WA_DeleteOnClose);
+    connect(settings_, &SettingsDialog::syncRequested, &cloud_, &WebDavSync::sync);
     connect(settings_, &SettingsDialog::settingsApplied, this, &WinBar::reload);
     connect(settings_, &SettingsDialog::skinChanged, &skins_,
             &SkinStore::reload);
@@ -580,6 +591,7 @@ QJsonObject WinBar::control(const QJsonObject &request) {
       {"mode", view_.mode},
       {"error", failure_},
       {"deliveries", deliveries_},
+      {"reloadPending", pendingReload_},
       {"menuActions", menuActions_},
       {"summary", recent_.summary},
       {"menu", menu_.isVisible()},

@@ -2,6 +2,10 @@
 #include "sync/sync_model.h"
 #include "sync/webdav_sync.h"
 #include <QCoreApplication>
+#ifndef Q_OS_WIN
+#include "linux/bar/standalone_settings.h"
+#include "test_env.h"
+#endif
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTcpServer>
@@ -260,7 +264,13 @@ static void protocol() {
   }
   edit(a.path(), "context", "hello");
   CHECK(run(one).isEmpty() && m.puts == 1);
-  CHECK(run(two).isEmpty());
+  int probes = 0, applied = 0;
+  two.canApply = [&] { return ++probes > 1; };
+  QObject::connect(&two, &WebDavSync::applied, [&] {
+    CHECK(probes > 1);
+    ++applied;
+  });
+  CHECK(run(two).isEmpty() && applied == 1);
   CHECK(VoiceConfig(b.path()).root["general"].toObject()["context"] == "hello");
   CHECK(run(one).isEmpty() && m.puts == 1);
   edit(b.path(), "hotwords", Arr{"other"});
@@ -352,7 +362,25 @@ static void protocol() {
   CHECK(run(one).contains("超时"));
 }
 int main(int argc, char **argv) {
+#ifdef Q_OS_WIN
   QCoreApplication app(argc, argv);
+#else
+  TestEnv env(argc, argv);
+  env.app.setQuitOnLastWindowClosed(false);
+  Mock standalone;
+  auto dir = env.dir.filePath("VoiceType");
+  write(dir + "/config.json", {{"schema_version", 1}});
+  write(dir + "/webdav.json", standalone.config());
+  SettingsDialog dialog(env.settings, dir, env.dir.filePath("missing.ini"),
+                        false);
+  WebDavSync sync(dir);
+  QTimer::singleShot(0, &dialog, [&] {
+    CHECK(dialog.saveAll());
+    dialog.accept();
+  });
+  runStandaloneSettings(dialog, sync);
+  CHECK(standalone.puts == 1 && !sync.busy());
+#endif
   model();
   protocol();
   qInfo("PASS: WebDAV merge and loopback protocol");

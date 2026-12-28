@@ -86,6 +86,7 @@ private:
   uint64_t gen_ = 0;
   enum class Mode { Idle, Pressed, Continuous, Finishing, Polishing };
   Mode mode_ = Mode::Idle;
+  bool pendingReload_ = false;
   uint64_t started_ = 0;
   int trigger_ = 0;
   std::set<int> consumed_;

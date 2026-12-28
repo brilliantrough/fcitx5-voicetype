@@ -48,6 +48,16 @@ cp -n themes/mist.json "$dir/my-theme.json"
 
 待机时右键单击悬浮条，或左键单击短暂显示的结果文字，对比最近一次识别原文和实际上屏文字。再次右键或点“关闭”收起；点“清除”删除。只有成功提交的听写会替换记录；取消不覆盖。两份文字只在悬浮条内存中保留一条，重启悬浮条即清空，不写入历史文件。
 
+### WebDAV 云同步（可选）
+
+在「设置 → 云同步」填写 WebDAV 服务器地址、远端目录（默认 `/VoiceType`）、用户名和应用密码。测试连接只检查服务器，不上传配置。启用后保存，勾选自动同步时，悬浮条启动约 2 秒后和保存设置后都会拉取、合并并按需写回。也可以点「立即同步」保存并关闭设置。听写或编辑设置期间不应用远端配置。Linux 单独打开 `voicetype-bar --settings` 时，保存后最多等待 5 秒，未完成可下次重试。
+
+**云端 `voicetype-sync.json` 和冲突副本是明文 JSON，含语音识别和润色 API 密钥。** 请只使用可信服务器的私人目录。默认要求 HTTPS；显式允许局域网 HTTP 后，回环、私网 IP 和 .local 地址可使用明文传输，网络上的其他人可能读到密码和密钥。
+
+- 同步热词、语境、各语音服务商的参数与凭据、润色实例和错词本词对。Windows 热键、输入方式、预录和预览位置独立保存，Linux 不覆盖这些设置。麦克风、当前服务商、活动实例、润色和纠错开关、本地模型路径与硬件设置、皮肤和主题留在本机。快捷开关不触发同步。
+- 本机配置目录的 `webdav.json` 保存账号，`sync_state.json` 保存上次同步基线与状态，两者均不导出。Linux 旧配置首次启用时，先检查旧文件的所有者、0600 权限、格式和编辑期间的变化，再一次性生成 `~/.config/VoiceType/config.json`。旧文件保留，Fcitx5 仍管理快捷键和设备。断网或停用同步不会回退到旧文件。
+- 双端同时改动同一服务商、润色实例或词条时，按更新时间选择整组配置，时间相同以远端为准。可在「云同步」查看状态和本机 `conflicts/` 最近 20 份备份；远端同名目录也会尝试保存副本。请保持设备时钟准确。服务端未提供强 ETag 时自动暂停推送；仅在确认其他设备没有同时写入时使用「覆盖上传（强制）」。
+
 ### 录音与快捷键
 
 保留上游识别服务和配置。触发键由 `[Hotkey]` 决定（例如 `0=F8`，未配置时仍是右 Alt）。
@@ -185,7 +195,7 @@ Errors (no key, no microphone, network) are shown for a few seconds next to the 
 
 ## Development
 
-Rust 核心通过 `include/voicetype/core_api.h` 供双端调用。`desktop/config/` 只依赖 Qt Core，`desktop/ui/`、`desktop/settings/`、`desktop/updater/` 共享桌面逻辑。安全文件、设置平台钩子和更新启动器分别由 `linux/platform/` 与 `windows/platform/` 实现。
+Rust 核心通过 `include/voicetype/core_api.h` 供双端调用。`desktop/config/` 只依赖 Qt Core，`desktop/ui/`、`desktop/settings/`、`desktop/sync/`、`desktop/updater/` 共享桌面逻辑。安全文件、设置平台钩子和更新启动器分别由 `linux/platform/` 与 `windows/platform/` 实现。
 
 在仓库根目录运行 `scripts/check`。[CI](.github/workflows/ci.yml) 对 `desktop`、`master` 的推送和所有 PR 运行同一命令。除插件构建依赖外，还需要 Qt 6.5+、Qt 6 版 LayerShellQt、Fcitx5、D-Bus 工具、系统 Python 的 GI 和 websockets（含同步服务端）、ShellCheck 和 Pyflakes。Ubuntu 26.04 的包名见 CI。
 
@@ -196,10 +206,10 @@ scripts/check          # 离线；不安装，不重启桌面输入法
 
 | 检查 | 能发现的问题 |
 | --- | --- |
-| `python3 -I scripts/checks/check_architecture.py --self-test` | 解析续行、注释和字面量，核对仓内头文件路径，拒绝宏包含、跨目录回退和分层违规。检查 Cargo、CMake、Inno Setup 版本和 Windows 清单模板。 |
-| `python3 -I scripts/checks/check_assets.py --self-test` | 关键文件缺失或没入库、误收个人配置或录音。比如新增的 `src/*.rs` 完整暂存后通过，只做 `git add -N` 会失败；强制暂存 `ark.json` 也会失败。按路径检查，不扫描文件内容；需要 Git 工作区。 |
+| `python3 -I scripts/checks/check_architecture.py --self-test` | 解析续行、注释和字面量，核对仓内头文件路径，拒绝宏包含、跨目录回退和分层违规（包括 `desktop/config/` 引用 `desktop/sync/`）。检查 Cargo、CMake、Inno Setup 版本和 Windows 清单模板。 |
+| `python3 -I scripts/checks/check_assets.py --self-test` | 关键文件缺失或没入库、误收个人配置或录音。比如新增的 `src/*.rs` 完整暂存后通过，只做 `git add -N` 会失败；强制暂存 `ark.json`、`webdav.json`、`sync_state.json`、`voicetype-sync.json` 或 `sync-conflict-*.json` 也会失败。按路径检查，不扫描文件内容；需要 Git 工作区。 |
 | ShellCheck、Pyflakes、rustfmt、Clippy、Release 构建 | 脚本、Rust 和 C++ 编译警告、插件链接错误。`build/check` 同时构建插件和悬浮条，不改变常规构建的默认选项。 |
-| `tests/desktop/` 离屏测试 | `test_skins` 检查双屏、皮肤与菜单；`test_updater` 检查版本、附件和校验和解析；`test_settings_unified` 检查配置快照与导入导出。Linux 另跑 `test_settings_linux_legacy`，Windows 另跑 `test_win_preview`。 |
+| `tests/desktop/` 离屏测试 | `test_skins` 检查双屏、皮肤与菜单；`test_updater` 检查版本、附件和校验和解析；`test_settings_unified` 检查配置快照与导入导出；`test_webdav_sync` 在本机环回验证三方合并、条件写、超时和并发。Linux 另跑 `test_settings_linux_legacy`，Windows 另跑 `test_win_preview`。 |
 | `python3 -I -B -O tests/linux/check_install.py` | 在临时目录验证预览、安装、重复执行、升级、回滚、卸载和配置迁移。模拟提权、桌面重载与服务控制，不操作真实系统。 |
 | `cargo test --locked` | 预录、重采样、协议和断连、本地纠错、超时、润色响应格式和数字序列。 |
 | `scripts/check-input` | 私有 D-Bus 上的真实 Fcitx5 配合假核心，检查按键拦截、焦点、敏感输入、取消、跳过、超时、回退和提交次数。 |
