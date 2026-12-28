@@ -199,5 +199,67 @@ int main(int argc, char **argv) {
   if (!iniText.contains("ArkApiKey=ark-seed") || !iniText.contains("0=F8"))
     qFatal("Fcitx INI round-trip lost existing credentials or hotkey");
 
+  if (QFile::exists(voiceDir + "/webdav.json") ||
+      QFile::exists(voiceDir + "/config.json"))
+    qFatal("Unexpected migration");
+  auto enable = [](SettingsDialog &d) {
+    d.findChild<QCheckBox *>("syncEnabled")->setChecked(true);
+    d.findChild<QLineEdit *>("syncUrl")->setText("https://127.0.0.1/");
+  };
+  auto fail = [&](SettingsDialog &d) {
+    bool requested = false;
+    QObject::connect(&d, &SettingsDialog::syncRequested, &d,
+                     [&] { requested = true; });
+    enable(d);
+    if (d.saveAll() || requested || QFile::exists(voiceDir + "/config.json") ||
+        QFile::exists(voiceDir + "/webdav.json"))
+      qFatal("Unsafe legacy migration");
+  };
+  SettingsDialog damaged(settings, voiceDir, fcitxIni, true);
+  fail(damaged);
+  const auto bookPath = voiceDir + "/corrections.json";
+  seedPrivateFile(bookPath, R"({"enabled":true,"words":{"test":"value"}})");
+  SettingsDialog stale(settings, voiceDir, fcitxIni, true);
+  seedPrivateFile(bookPath, R"({"enabled":false,"words":{}})");
+  fail(stale);
+  auto asrPath = voiceDir + "/asr.json";
+  auto asrBytes = QJsonDocument(asrDoc).toJson();
+  seedPrivateFile(asrPath, "{");
+  SettingsDialog invalid(settings, voiceDir, fcitxIni, true);
+  fail(invalid);
+  seedPrivateFile(asrPath, asrBytes);
+  if (!QFile::setPermissions(asrPath, QFile::ReadOwner | QFile::WriteOwner |
+                                          QFile::ReadOther))
+    qFatal("chmod");
+  SettingsDialog weak(settings, voiceDir, fcitxIni, true);
+  fail(weak);
+  if (!QFile::remove(asrPath) || !QFile::link(bookPath, asrPath))
+    qFatal("symlink");
+  SettingsDialog linked(settings, voiceDir, fcitxIni, true);
+  fail(linked);
+  if (!QFile::remove(asrPath))
+    qFatal("unlink");
+  seedPrivateFile(asrPath, asrBytes);
+  SettingsDialog raced(settings, voiceDir, fcitxIni, true);
+  auto ini = QByteArray("AudioDevice=mic\n") + iniText.toUtf8();
+  seedPrivateFile(fcitxIni, ini);
+  fail(raced);
+  SettingsDialog upgrade(settings, voiceDir, fcitxIni, true);
+  enable(upgrade);
+  if (!upgrade.saveAll())
+    qFatal("Migration failed");
+  const auto doc = VoiceConfig(voiceDir).root;
+  QFile backup(fcitxIni);
+  if (!backup.open(QIODevice::ReadOnly) || backup.readAll() != ini ||
+      doc["asr"].toObject()["volcengine"].toObject()["ark_api_key"] !=
+          "ark-seed" ||
+      doc["polish"].toObject()["profiles"].toArray().size() != 4 ||
+      !QFile::exists(bookPath))
+    qFatal("Migration lost legacy settings");
+  seedPrivateFile(asrPath, "{");
+  SettingsDialog disable(settings, voiceDir, fcitxIni, true);
+  disable.findChild<QCheckBox *>("syncEnabled")->setChecked(false);
+  if (!disable.saveAll() || !VoiceConfig(voiceDir).unified())
+    qFatal("Disabling sync fell back to legacy");
   qInfo("PASS: legacy settings");
 }

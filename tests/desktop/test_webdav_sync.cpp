@@ -97,7 +97,7 @@ struct Mock : QTcpServer {
   int gets = 0, puts = 0, copies = 0, prop = 207, mk = 201, options = 0,
       failures = 0, code = 0, requests = 0;
   bool force = false, stall = false;
-  std::function<void()> onGet;
+  std::function<void()> onGet, onCreate;
   Mock() {
     CHECK(listen(QHostAddress::LocalHost));
     connect(this, &QTcpServer::newConnection, this, [this] {
@@ -125,6 +125,8 @@ struct Mock : QTcpServer {
                 else if (h.startsWith("mkcol ")) {
                   CHECK(h.contains("/ http"));
                   status = mk;
+                  if (onCreate)
+                    std::exchange(onCreate, {})();
                 } else if (h.startsWith("put ")) {
                   if (h.contains("/conflicts/")) {
                     CHECK(h.contains("if-none-match: *"));
@@ -132,7 +134,9 @@ struct Mock : QTcpServer {
                     status = 412;
                   } else {
                     ++puts;
-                    if (data.isEmpty())
+                    if (!data.isEmpty() && h.contains("if-none-match: *"))
+                      ++failures;
+                    else if (data.isEmpty())
                       CHECK(h.contains("if-none-match: *"));
                     else if (force)
                       CHECK(!h.contains("if-match:"));
@@ -284,10 +288,13 @@ static void protocol() {
   m.force = true;
   CHECK(run(one, WebDavSync::Force).isEmpty() && m.puts == puts + 1);
   m.force = false;
+  QDir backups(b.filePath("conflicts"));
+  CHECK(ensureConflictDirectory(backups.path(), error));
+  for (int i = 0; i < 20; ++i)
+    write(backups.filePath(QString("sync-conflict-%1.json").arg(i)), {});
   edit(b.path(), "context", "different");
   CHECK(run(two).isEmpty() && m.copies == 1);
-  QDir backups(b.filePath("conflicts"));
-  CHECK(backups.entryList(QDir::Files).size() == 1);
+  CHECK(backups.entryList(QDir::Files).size() == 20);
   bool exists;
   readOwnerOnlyFile(backups.filePath(backups.entryList(QDir::Files).first()),
                     exists, error);
@@ -315,6 +322,32 @@ static void protocol() {
   CHECK(run(one).isEmpty() && other.puts == 1 &&
         WebDavSync::state(a.path(), error)["target_key"] !=
             before["target_key"]);
+  Mock race;
+  for (auto dir : {a.path(), b.path()})
+    write(dir + "/webdav.json", race.config());
+  edit(a.path(), "hotwords", Arr{"left"});
+  edit(b.path(), "hotwords", Arr{"right"});
+  race.onCreate = [&] { CHECK(run(two).isEmpty()); };
+  CHECK(run(one).isEmpty() && race.gets == 3 && race.puts == 3);
+  CHECK(run(two).isEmpty() && run(one).isEmpty() && race.puts == 3);
+  CHECK(VoiceConfig(b.path())
+            .root["general"]
+            .toObject()["hotwords"]
+            .toArray()
+            .size() == 2);
+  gets = race.gets;
+  race.onGet = [&] {
+    one.sync();
+    one.sync();
+  };
+  CHECK(run(one).isEmpty() && race.gets == gets + 2);
+  race.onGet = [&] { one.cancel(); };
+  QEventLoop cancel;
+  QTimer::singleShot(100, &cancel, &QEventLoop::quit);
+  one.sync();
+  cancel.exec();
+  CHECK(!one.busy() && race.puts == 3);
+  write(a.filePath("webdav.json"), other.config());
   other.stall = true;
   CHECK(run(one).contains("超时"));
 }

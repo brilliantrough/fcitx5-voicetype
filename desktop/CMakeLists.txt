@@ -6,7 +6,7 @@ endif()
 
 add_library(voicetype-desktop OBJECT ui/skin.cpp ui/skin_picker.cpp ui/skin_store.cpp
             ui/ui_style.cpp ui/quick_menu_panel.cpp
-            settings/settings_dialog.cpp settings/settings_theme.cpp settings/general_page.cpp
+            settings/sync_page.cpp settings/settings_dialog.cpp settings/settings_theme.cpp settings/general_page.cpp
             settings/asr_page.cpp settings/polish_page.cpp settings/polish_tester.cpp
             settings/wordbook_page.cpp settings/compare_page.cpp settings/appearance_page.cpp
             updater/updater.cpp sync/sync_model.cpp sync/webdav_client.cpp sync/webdav_sync.cpp)

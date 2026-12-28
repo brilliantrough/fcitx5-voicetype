@@ -167,16 +167,17 @@ bool WordBookPage::saveWordBookJson(QString &error, QJsonObject *config) {
   }
   const QJsonObject book{{"enabled", wordBookEnabledCheck->isChecked()},
                          {"words", words}};
-  if (config) {
-    (*config)["corrections"] = book;
-    return true;
-  }
   bool exists = false;
-  if (!loadedWordBook || readRegularFile(configDir + "corrections.json",
-                                         exists) != loadedWordBook) {
+  if (!source.unified() &&
+      (!loadedWordBook || readRegularFile(configDir + "corrections.json",
+                                          exists) != loadedWordBook)) {
     emit invalidInput();
     error = "错词本已在外部修改，请重新打开设置后再保存";
     return false;
+  }
+  if (config) {
+    (*config)["corrections"] = book;
+    return true;
   }
   const auto bytes = QJsonDocument(book).toJson();
   if (!writeOwnerOnlyFile(configDir + "corrections.json", bytes, error))

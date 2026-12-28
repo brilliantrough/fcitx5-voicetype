@@ -5,6 +5,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
@@ -52,12 +53,22 @@ QIcon makeNavIcon(int index, const QColor &color) {
     p.drawLine(QPointF(10.8, 7.0), QPointF(13.2, 7.0));
     p.drawLine(QPointF(10.8, 10.5), QPointF(13.2, 10.5));
     break;
-  default: // Palette / Appearance
+  case 5: // Palette / Appearance
     p.drawRoundedRect(QRectF(2.5, 4.5, 13.0, 9.0), 4.5, 4.5);
     p.setBrush(color);
     p.drawEllipse(QPointF(6.5, 9.0), 1.5, 1.5);
     p.drawEllipse(QPointF(11.5, 9.0), 1.5, 1.5);
     break;
+  case 6: {
+    QPainterPath cloud;
+    cloud.moveTo(5, 14);
+    cloud.cubicTo(0, 14, 0, 7, 4.5, 7);
+    cloud.cubicTo(6, 1, 13, 2, 13.5, 8);
+    cloud.cubicTo(18, 8, 17, 14, 13.5, 14);
+    cloud.closeSubpath();
+    p.drawPath(cloud);
+    break;
+  }
   }
   p.end();
   return QIcon(pm);

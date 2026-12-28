@@ -7,7 +7,15 @@
 #include "platform_hooks.h"
 #include "polish_page.h"
 #include "settings_theme.h"
+#include "sync/sync_model.h"
+#include "sync_page.h"
 #include "wordbook_page.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#ifndef Q_OS_WIN
+#include <QTemporaryFile>
+#include <unistd.h>
+#endif
 #include <QApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -69,6 +77,11 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   wordbook = new vt::WordBookPage(source, configDir);
   compare = new vt::ComparePage(recent);
   appearance = new vt::AppearancePage(configDir);
+  cloud = new vt::SyncPage(configDir);
+  connect(cloud, &vt::SyncPage::requested, this, [this](WebDavSync::Mode mode) {
+    if (saveAll(mode))
+      accept();
+  });
   connect(general, &vt::GeneralPage::exportRequested, this,
           [this](const QString &path) {
             QString error;
@@ -126,6 +139,7 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   pageStack->addWidget(wordbook);
   pageStack->addWidget(compare);
   pageStack->addWidget(wrapScrollPage(appearance));
+  pageStack->addWidget(wrapScrollPage(cloud));
   rightLayout->addWidget(pageStack, 1);
 
   // Sticky footer bar
@@ -201,8 +215,8 @@ QWidget *SettingsDialog::buildSidebar() {
   navList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   navList->setIconSize(QSize(18, 18));
   navList->setSpacing(3);
-  for (const auto *label :
-       {"常规", "语音识别", "AI 润色", "错词本", "听写对比", "外观"}) {
+  for (const auto *label : {"常规", "语音识别", "AI 润色", "错词本", "听写对比",
+                            "外观", "云同步"}) {
     auto *item = new QListWidgetItem(QString::fromUtf8(label), navList);
     item->setSizeHint(QSize(186, 38));
   }
@@ -267,6 +281,8 @@ void SettingsDialog::loadAll() {
     return;
   }
 #ifndef Q_OS_WIN
+  if (!source.unified())
+    legacy = snapshot(legacyError);
   loadFcitxIni();
 #endif
   general->load(source);
@@ -276,6 +292,83 @@ void SettingsDialog::loadAll() {
   appearance->reloadSkins(source.skin(settings));
 }
 #ifndef Q_OS_WIN
+QMap<QString, QByteArray> SettingsDialog::snapshot(QString &error) const {
+  QMap<QString, QByteArray> result;
+  for (auto path :
+       {fcitxPath, configDir + "ark.json", configDir + "asr.json",
+        configDir + "corrections.json", configDir + "polish.enabled"}) {
+    bool exists;
+    auto data = readOwnerOnlyFile(path, exists, error);
+    if (!error.isEmpty()) {
+      error = QFileInfo(path).fileName() + "：" + error;
+      return {};
+    }
+    if (!exists)
+      continue;
+    result.insert(path, data);
+    if (path == fcitxPath) {
+      for (auto line : data.split('\n')) {
+        line = line.trimmed();
+        if (!line.isEmpty() && !line.startsWith('#') && !line.startsWith(';') &&
+            !(line.startsWith('[') && line.endsWith(']')) &&
+            line.indexOf('=') <= 0) {
+          error = "Fcitx 配置格式错误";
+          return {};
+        }
+      }
+    } else if (path.endsWith(".json")) {
+      auto json = QJsonDocument::fromJson(data);
+      auto obj = json.object();
+      QJsonObject root{{"schema_version", 1}};
+      if (path.endsWith("ark.json")) {
+        if (!obj.contains("profiles")) {
+          obj["id"] = "legacy";
+          obj = {{"profiles", QJsonArray{obj}}};
+        }
+        root["polish"] = obj;
+      } else if (path.endsWith("asr.json"))
+        root["asr"] = obj;
+      else
+        root["corrections"] = obj;
+      if (!json.isObject() ||
+          parseConfig(QJsonDocument(root).toJson(), error).isEmpty() ||
+          !SyncModel::valid(SyncModel::project(root))) {
+        error = QFileInfo(path).fileName() + " 格式错误，未升级";
+        return {};
+      }
+    }
+  }
+  return result;
+}
+bool SettingsDialog::upgrade(const QJsonObject &doc, QString &error) {
+  error = legacyError;
+  if (!error.isEmpty())
+    return false;
+  auto bytes = QJsonDocument(doc).toJson();
+  if (parseConfig(bytes, error).isEmpty() ||
+      !SyncModel::valid(SyncModel::project(doc))) {
+    error = "无法升级：配置格式错误";
+    return false;
+  }
+  QTemporaryFile tmp(configDir + ".upgrade-XXXXXX");
+  if (!QDir().mkpath(configDir) || !tmp.open() ||
+      !tmp.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+      tmp.write(bytes) != bytes.size() || !tmp.flush()) {
+    error = "无法写入统一配置";
+    return false;
+  }
+  // link publishes the complete private file only if config.json is still
+  // absent.
+  if (snapshot(error) != legacy || !error.isEmpty() ||
+      ::link(QFile::encodeName(tmp.fileName()).constData(),
+             QFile::encodeName(source.path).constData()) != 0) {
+    if (error.isEmpty())
+      error = "旧配置已变更或无法创建统一配置，请重新打开设置";
+    return false;
+  }
+  source.root = doc;
+  return true;
+}
 void SettingsDialog::loadFcitxIni() {
   FcitxValues values;
   iniReadable = ::loadFcitxIni(fcitxPath, loadedIni, values, source.unified());
@@ -310,12 +403,13 @@ void SettingsDialog::setFeedback(const QString &text, const QString &kind) {
   feedbackLabel->style()->polish(feedbackLabel);
 }
 
-void SettingsDialog::applied() {
+void SettingsDialog::applied(WebDavSync::Mode mode) {
 #ifndef Q_OS_WIN
   notifyFcitxReload();
 #endif
   setFeedback("配置已保存", "ok");
   emit settingsApplied();
+  emit syncRequested(mode);
 }
 
 bool SettingsDialog::collectConfig(QJsonObject &doc, QString &error) {
@@ -349,9 +443,19 @@ bool SettingsDialog::exportConfig(const QString &path, QString &error) {
   QJsonObject doc;
   if (!collectConfig(doc, error))
     return false;
-  if (QFileInfo(path).absoluteFilePath().compare(
-          QFileInfo(source.path).absoluteFilePath(), Qt::CaseInsensitive) ==
-      0) {
+  const QFileInfo file(path);
+  auto canonical = file.dir().canonicalPath();
+  auto parent = canonical.isEmpty() ? file.absolutePath() : canonical;
+  auto root = QFileInfo(source.path).dir().canonicalPath();
+  if (root.isEmpty())
+    root = QFileInfo(source.path).absolutePath();
+  if (file.isSymLink() ||
+      (parent.compare(root, Qt::CaseInsensitive) == 0 &&
+       QStringList{"config.json", "webdav.json", "sync_state.json"}.contains(
+           file.fileName(), Qt::CaseInsensitive)) ||
+      parent.split('/').contains("conflicts", Qt::CaseInsensitive) ||
+      file.absolutePath().split('/').contains("conflicts",
+                                              Qt::CaseInsensitive)) {
     error = "请选择其他导出位置，不要覆盖当前配置";
     return false;
   }
@@ -361,6 +465,12 @@ bool SettingsDialog::exportConfig(const QString &path, QString &error) {
 
 bool SettingsDialog::importConfig(const QString &path, QString &error) {
   const auto doc = readConfigFile(path, error);
+  if (doc.contains("webdav_schema_version") ||
+      doc.contains("sync_state_version") ||
+      doc.contains("sync_schema_version")) {
+    error = "同步凭据、状态或云端文档不能作为配置导入";
+    return false;
+  }
   if (doc.isEmpty()) {
     if (error.isEmpty())
       error = "找不到要导入的配置";
@@ -377,8 +487,13 @@ bool SettingsDialog::importConfig(const QString &path, QString &error) {
   return true;
 }
 
-bool SettingsDialog::saveAll() {
+bool SettingsDialog::saveAll(WebDavSync::Mode mode) {
   QString error;
+  if (!cloud->validate(error)) {
+    selectPage(SyncPage);
+    setFeedback(error, "error");
+    return false;
+  }
   if (source.unified()) {
     QJsonObject doc;
     if (!collectConfig(doc, error) || !source.save(doc, error)) {
@@ -389,6 +504,12 @@ bool SettingsDialog::saveAll() {
   } else if (VoiceConfig(configDir).unified()) {
     setFeedback("配置来源已更改，请重新打开设置", "error");
     return false;
+  } else if (cloud->enabled()) {
+    QJsonObject doc;
+    if (!collectConfig(doc, error) || !upgrade(doc, error)) {
+      setFeedback(error, "error");
+      return false;
+    }
   } else if (!saveFcitxIni(error) || !asr->saveAsrJson(error) ||
              !polish->savePolishJson(error) ||
              !wordbook->saveWordBookJson(error)) {
@@ -396,6 +517,10 @@ bool SettingsDialog::saveAll() {
     return false;
 #endif
   }
-  applied();
+  if (!cloud->save(error)) {
+    setFeedback(error, "error");
+    return false;
+  }
+  applied(mode);
   return true;
 }

@@ -1,4 +1,5 @@
 #include "config/quick_ops.h"
+#include "config/secure_io.h"
 #include "settings/settings_dialog.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -84,6 +85,13 @@ int main(int argc, char **argv) {
       !unified.findChild<QCheckBox *>("autoCheckUpdates"))
     qFatal("Missing in-app update controls in SettingsDialog");
 
+  unified.selectPage(SettingsDialog::SyncPage);
+  bool warned = false;
+  for (auto label : unified.findChildren<QLabel *>())
+    warned |= label->text().contains("明文") && label->text().contains("密钥");
+  if (navList->currentRow() != 6 || navList->currentItem()->icon().isNull() ||
+      pageTitle->text() != "云同步" || !warned)
+    qFatal("Missing sync page or plaintext warning");
   auto *instances = unified.findChild<QListWidget *>("profileList");
   auto *skins = unified.findChild<QListWidget *>("skinList");
   if (!instances || instances->count() != 2 || !skins ||
@@ -165,6 +173,32 @@ int main(int argc, char **argv) {
       VoiceConfig(destination).root != saved.root)
     qFatal("Import changed the exported document");
 
+  for (auto path :
+       {file, voiceDir + "/webdav.json", voiceDir + "/sync_state.json",
+        voiceDir + "/conflicts/nested/a.json"})
+    if (exporter.exportConfig(path, problem))
+      qFatal("Export overwrote private files");
+  for (auto type :
+       {"sync_state_version", "webdav_schema_version", "sync_schema_version"}) {
+    auto privateDoc = saved.root;
+    privateDoc[type] = 1;
+    auto path = cfgRoot.filePath("private.json");
+    seedPrivateFile(path, QJsonDocument(privateDoc).toJson());
+    if (importer.importConfig(path, problem))
+      qFatal("Imported private document");
+  }
+  SettingsDialog enabled(settings, destination, fcitxIni, true);
+  enabled.findChild<QLineEdit *>("syncUrl")->setText("https://127.0.0.1/");
+  enabled.findChild<QCheckBox *>("syncEnabled")->setChecked(true);
+  int requests = 0;
+  QObject::connect(&enabled, &SettingsDialog::syncRequested,
+                   [&] { ++requests; });
+  if (!enabled.saveAll() ||
+      !WebDavSync::settings(destination, problem)["enabled"].toBool() ||
+      !problem.isEmpty() ||
+      !vt::togglePolishEnabled(destination, false, problem) || requests != 1 ||
+      VoiceConfig(destination).root.contains("webdav_schema_version"))
+    qFatal("Sync settings leaked or runtime switch requested upload");
   auto external = saved.root;
   external["general"] = QJsonObject{{"context", "external"}};
   seed(QJsonDocument(external).toJson());
@@ -192,6 +226,19 @@ int main(int argc, char **argv) {
   if (!vt::verifyPrivateFile(transfer.toStdWString(), reason) ||
       !vt::verifyPrivateFile(file.toStdWString(), reason))
     qFatal("Export is not private");
+  const auto conflicts = voiceDir + "/conflicts";
+  if (!ensureConflictDirectory(conflicts, problem) ||
+      QProcess::execute("icacls.exe", {QDir::toNativeSeparators(conflicts),
+                                       "/grant", "*S-1-1-0:R"}) != 0 ||
+      ensureConflictDirectory(conflicts, problem) || !QDir().rmdir(conflicts))
+    qFatal("conflicts DACL not enforced");
+  if (QProcess::execute("cmd.exe", {"/D", "/C", "mklink", "/J",
+                                    QDir::toNativeSeparators(conflicts),
+                                    QDir::toNativeSeparators(destination)}) !=
+          0 ||
+      ensureConflictDirectory(conflicts, problem) ||
+      !RemoveDirectoryW(conflicts.toStdWString().c_str()))
+    qFatal("conflicts junction not rejected");
   const auto junction = cfgRoot.filePath("junction");
   if (QProcess::execute("cmd.exe", {"/D", "/C", "mklink", "/J",
                                     QDir::toNativeSeparators(junction),

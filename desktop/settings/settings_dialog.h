@@ -4,6 +4,7 @@
 #ifndef Q_OS_WIN
 #include "config/fcitx_ini.h"
 #endif
+#include "sync/webdav_sync.h"
 #include <QDialog>
 class QButtonGroup;
 class QLabel;
@@ -17,6 +18,7 @@ class PolishPage;
 class WordBookPage;
 class ComparePage;
 class AppearancePage;
+class SyncPage;
 } // namespace vt
 class SettingsDialog : public QDialog {
   Q_OBJECT
@@ -28,6 +30,7 @@ public:
     WordBookPage = 3,
     ComparePage = 4,
     AppearancePage = 5,
+    SyncPage = 6,
   };
 
   SettingsDialog(QSettings &barSettings, const QString &voiceConfigDir,
@@ -37,12 +40,13 @@ public:
 
   void selectPage(Page page, const QString &pickedWrongWord = {});
   void setRecentComparison(const RecentComparison &recent);
-  bool saveAll();
+  bool saveAll(WebDavSync::Mode mode = WebDavSync::Automatic);
   bool exportConfig(const QString &path, QString &error);
   bool importConfig(const QString &path, QString &error);
 
 signals:
   void settingsApplied();
+  void syncRequested(WebDavSync::Mode mode);
   void skinChanged();
   void comparisonCleared();
 
@@ -55,7 +59,7 @@ private:
   bool saveFcitxIni(QString &error);
 #endif
   bool collectConfig(QJsonObject &doc, QString &error);
-  void applied();
+  void applied(WebDavSync::Mode mode = WebDavSync::Automatic);
   void setFeedback(const QString &text, const QString &kind = {});
 
   QSettings &settings;
@@ -76,6 +80,10 @@ private:
 #ifndef Q_OS_WIN
   QList<IniSection> loadedIni;
   bool iniReadable = true;
+  QMap<QString, QByteArray> legacy;
+  QString legacyError;
+  QMap<QString, QByteArray> snapshot(QString &error) const;
+  bool upgrade(const QJsonObject &doc, QString &error);
 #endif
   vt::GeneralPage *general;
   vt::AsrPage *asr;
@@ -83,4 +91,5 @@ private:
   vt::WordBookPage *wordbook;
   vt::ComparePage *compare;
   vt::AppearancePage *appearance;
+  vt::SyncPage *cloud;
 };
