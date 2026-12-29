@@ -3,7 +3,7 @@
 ; preserves %LOCALAPPDATA%\VoiceType\config.json, and supports in-place upgrades.
 
 #ifndef AppVersion
-  #define AppVersion "0.4.1"
+  #define AppVersion "0.4.2"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\build-win-release\stage"
