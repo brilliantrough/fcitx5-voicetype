@@ -91,6 +91,7 @@ class Win32TestApp:
         self.stop_evt = threading.Event()
         self.win_a = 0
         self.win_b = 0
+        self.win_fs = 0
         self.edit_1 = 0
         self.edit_pwd = 0
         self.edit_2 = 0
@@ -167,6 +168,10 @@ class Win32TestApp:
         self.edit_b = user32.CreateWindowExW(
             0, 'EDIT', '', WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
             20, 20, 360, 32, self.win_b, 201, hinst, 0)
+        WS_POPUP = 0x80000000
+        self.win_fs = user32.CreateWindowExW(
+            0, cls_name, 'VT Test Fullscreen', WS_POPUP,
+            0, 0, 640, 480, 0, 0, hinst, 0)
 
         self.ready.set()
         msg = wintypes.MSG()
@@ -178,6 +183,7 @@ class Win32TestApp:
                 user32.DispatchMessageW(ctypes.byref(msg))
             else:
                 time.sleep(0.005)
+        user32.DestroyWindow(self.win_fs)
         user32.DestroyWindow(self.win_b)
         user32.DestroyWindow(self.win_a)
 
@@ -217,6 +223,36 @@ class Win32TestApp:
 
     def set_text(self, ctrl_hwnd, text):
         ctypes.windll.user32.SendMessageW(ctrl_hwnd, 0x000C, 0, text)
+
+    def show_fullscreen_on(self, target_hwnd):
+        user32 = ctypes.windll.user32
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ('cbSize', wintypes.DWORD),
+                ('rcMonitor', wintypes.RECT),
+                ('rcWork', wintypes.RECT),
+                ('dwFlags', wintypes.DWORD),
+            ]
+
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        monitor = user32.MonitorFromWindow(target_hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(mi)
+        require(bool(user32.GetMonitorInfoW(monitor, ctypes.byref(mi))), 'GetMonitorInfoW failed')
+        r = mi.rcMonitor
+        SWP_SHOWWINDOW = 0x0040
+        user32.SetWindowPos(
+            self.win_fs, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW
+        )
+        self.focus_control(self.win_fs, self.win_fs)
+
+    def hide_fullscreen(self):
+        ctypes.windll.user32.ShowWindow(self.win_fs, 0)  # SW_HIDE
+        self.focus_control(self.win_a, self.edit_1)
 
     def close(self):
         self.stop_evt.set()
@@ -581,6 +617,41 @@ def main():
                         'T3b text leaked into win_a/win_b')
                 print('PASS T3: same-window control switch and cross-window focus loss discard delayed polish')
 
+                # T5: Fullscreen auto-hide and auto-restore on the bar's monitor
+                st_pre_fs = pipe_request({'cmd': 'status'})
+                require(st_pre_fs['barVisible'] is True and st_pre_fs['fullscreenHidden'] is False,
+                        f'bar should be visible before fullscreen: {st_pre_fs}')
+                win_app.show_fullscreen_on(st['hwnd'])
+                try:
+                    wait_for(
+                        lambda: (
+                            (s := pipe_request({'cmd': 'status'}))['barVisible'] is False
+                            and s['fullscreenHidden'] is True
+                        ),
+                        timeout=3.0,
+                        desc='T5 bar auto-hide on fullscreen',
+                    )
+                    require(user32.IsWindowVisible(st['hwnd']) == 0,
+                            'bar HWND still visible during fullscreen')
+                finally:
+                    win_app.hide_fullscreen()
+                wait_for(
+                    lambda: (
+                        (s := pipe_request({'cmd': 'status'}))['barVisible'] is True
+                        and s['fullscreenHidden'] is False
+                    ),
+                    timeout=3.0,
+                    desc='T5 bar auto-restore after fullscreen',
+                )
+                require(user32.IsWindowVisible(st['hwnd']) != 0,
+                        'bar HWND did not restore after fullscreen')
+                require(user32.GetForegroundWindow() == win_app.win_a,
+                        'restoring bar after fullscreen stole foreground focus')
+                ex_after_fs = user32.GetWindowLongW(st['hwnd'], GWL_EXSTYLE)
+                require((ex_after_fs & WS_EX_TOPMOST) != 0,
+                        f'bar lost WS_EX_TOPMOST after fullscreen restore: 0x{ex_after_fs:x}')
+                print('PASS T5: bar auto-hides for same-monitor fullscreen and restores topmost without focus steal')
+
                 # T4: Clipboard Safe-Paste mode (delivery + clipboard restoration)
                 # Refuse to overwrite non-plain-text user clipboard; restore only if still owned by us.
                 plain_ok, saved_user_clip = snapshot_plain_clipboard()
@@ -632,7 +703,7 @@ def main():
         subprocess.run(['cmd', '/d', '/c', 'rmdir', '/s', '/q', str(root)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    print('PASS: Windows Session 1 interactive desktop loopback verification (T1-T4)')
+    print('PASS: Windows Session 1 interactive desktop loopback verification (T1-T5)')
 
 
 if __name__ == '__main__':

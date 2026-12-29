@@ -1,4 +1,5 @@
 #include "config/voice_config.h"
+#include "windows/win_fullscreen.h"
 #include "windows/win_preview.h"
 int main() {
   if (!VoiceConfig::validPreviewPosition("bar") ||
@@ -55,6 +56,55 @@ int main() {
     const auto cfb = vt::computePreviewOrigin(in);
     if (cfb.x != 16 || cfb.y != 58)
       qFatal("Caret fallback to bar wrong: (%d, %d)", cfb.x, cfb.y);
+  }
+  {
+    // Fullscreen class filter & geometry policy (normal taskbar vs auto-hide /
+    // taskbar-less secondary monitor).
+    if (!vt::isIgnoredFullscreenClass(L"WorkerW") ||
+        !vt::isIgnoredFullscreenClass(L"progman") ||
+        !vt::isIgnoredFullscreenClass(L"Shell_TrayWnd") ||
+        vt::isIgnoredFullscreenClass(L"Chrome_WidgetWin_1") ||
+        vt::isIgnoredFullscreenClass(L"ApplicationFrameWindow"))
+      qFatal("Unexpected fullscreen class filter result");
+
+    const vt::FullscreenRect mon{0, 0, 1920, 1080};
+    const vt::FullscreenRect work{0, 0, 1920, 1032};
+    // Normal maximized window stops at taskbar -> not fullscreen.
+    if (vt::isFullscreenCandidate({work, mon, work, true, true, true}))
+      qFatal("Maximized window with visible taskbar misclassified as fullscreen");
+    // Browser F11 / HTML5 video / borderless game covering monitor -> fullscreen.
+    if (!vt::isFullscreenCandidate({mon, mon, work, false, false, false}))
+      qFatal("Borderless fullscreen window not detected");
+    // 1px DPI rounding tolerance -> still fullscreen.
+    if (!vt::isFullscreenCandidate(
+            {{1, 1, 1919, 1079}, mon, work, false, false, false}))
+      qFatal("1px DPI-rounded fullscreen window not detected");
+    // Multi-monitor spanning fullscreen -> fullscreen.
+    if (!vt::isFullscreenCandidate(
+            {{-1920, 0, 1920, 1080}, mon, work, false, false, false}))
+      qFatal("Spanning fullscreen window not detected");
+    // Maximized normal window on auto-hide / taskbar-less secondary monitor ->
+    // NOT fullscreen.
+    if (vt::isFullscreenCandidate({mon, mon, mon, true, true, true}))
+      qFatal("Maximized window on taskbar-less monitor misclassified");
+    // Borderless fullscreen on taskbar-less secondary monitor -> fullscreen.
+    if (!vt::isFullscreenCandidate({mon, mon, mon, false, false, false}))
+      qFatal("Borderless fullscreen on taskbar-less monitor not detected");
+
+    vt::BarVisibility vis;
+    if (!vis.shouldShow())
+      qFatal("Default bar visibility should be visible");
+    vis.fullscreenHidden = true;
+    if (vis.shouldShow())
+      qFatal("Bar should hide during fullscreen");
+    vis.fullscreenHidden = false;
+    if (!vis.shouldShow())
+      qFatal("Bar should restore after fullscreen");
+    vis.userHidden = true;
+    vis.fullscreenHidden = true;
+    vis.fullscreenHidden = false;
+    if (vis.shouldShow())
+      qFatal("Exiting fullscreen must not override user-hidden state");
   }
   qInfo("PASS: Windows preview");
 }

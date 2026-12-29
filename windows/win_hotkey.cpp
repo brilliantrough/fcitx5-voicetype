@@ -103,9 +103,10 @@ static_assert(sizeof(WPARAM) == 8 && std::atomic<Hotkey>::is_always_lock_free &&
               std::atomic<HookMode>::is_always_lock_free);
 
 WinHotkeyHook::WinHotkeyHook(HWND owner, UINT message, WinFocusMonitor &focus,
-                             std::atomic<HookMode> &mode, Hotkey hotkey)
-    : owner_(owner), message_(message), focus_(focus), mode_(mode),
-      hotkey_(hotkey) {
+                             std::atomic<HookMode> &mode, Hotkey hotkey,
+                             UINT foregroundMessage)
+    : owner_(owner), message_(message), foregroundMessage_(foregroundMessage),
+      focus_(focus), mode_(mode), hotkey_(hotkey) {
   std::promise<DWORD> ready;
   auto started = ready.get_future();
   thread_ = std::thread([this, &ready] {
@@ -156,8 +157,11 @@ void WinHotkeyHook::dispatch(SessionController &controller, WPARAM code,
 void CALLBACK WinHotkeyHook::focusChanged(HWINEVENTHOOK, DWORD event, HWND,
                                           LONG, LONG, DWORD, DWORD) {
   active->focus_.invalidate();
-  if (event == EVENT_SYSTEM_FOREGROUND)
+  if (event == EVENT_SYSTEM_FOREGROUND) {
     active->keys_.foregroundChanged();
+    if (active->foregroundMessage_)
+      PostMessageW(active->owner_, active->foregroundMessage_, 0, 0);
+  }
   if (active->mode_.load() != HookMode::Idle)
     active->post(Action::FocusChanged);
 }

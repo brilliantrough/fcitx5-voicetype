@@ -38,7 +38,8 @@ public:
   // The owner window forwards (WPARAM action | epoch << 8, LPARAM hwnd)
   // to dispatch() on the controller thread. Requires x64.
   WinHotkeyHook(HWND owner, UINT message, WinFocusMonitor &focus,
-                std::atomic<HookMode> &mode, Hotkey hotkey = {});
+                std::atomic<HookMode> &mode, Hotkey hotkey = {},
+                UINT foregroundMessage = 0);
   ~WinHotkeyHook();
   static void dispatch(SessionController &controller, WPARAM code,
                        LPARAM window);
@@ -51,6 +52,7 @@ private:
   bool post(Action action);
   HWND owner_;
   UINT message_;
+  UINT foregroundMessage_ = 0;
   WinFocusMonitor &focus_;
   std::atomic<HookMode> &mode_;
   std::atomic<Hotkey> hotkey_;

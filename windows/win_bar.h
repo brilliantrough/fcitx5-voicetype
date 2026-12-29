@@ -3,6 +3,7 @@
 #include "settings/settings_dialog.h"
 #include "ui/skin_store.h"
 #include "updater/updater.h"
+#include "win_fullscreen.h"
 #include "win_hotkey.h"
 #include "win_injector.h"
 #include "win_preview.h"
@@ -51,6 +52,11 @@ private:
   void openSettings(SettingsDialog::Page page);
   void populateTray();
   void showFailure(const QString &message);
+  void registerAppBar();
+  void unregisterAppBar();
+  void setUserHidden(bool hidden);
+  void updateFullscreenState();
+  void applyVisibility();
 
   const QString dir_;
   QSettings prefs_;
@@ -63,7 +69,10 @@ private:
   QMenu trayMenu_;
   QSystemTrayIcon tray_;
   QElapsedTimer elapsed_;
-  QTimer clock_, notice_;
+  QTimer clock_, notice_, fullscreenRecheck_;
+  BarVisibility visibility_;
+  UINT taskbarCreatedMessage_ = 0;
+  bool appBarRegistered_ = false;
   BarLayout row_;
   BarView view_;
   RecentComparison recent_;

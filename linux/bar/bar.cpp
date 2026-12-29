@@ -125,7 +125,7 @@ class Bar : public QWidget {
     auto *panel = Layer::get(quickMenu.windowHandle());
     panel->setScope("voicetype-menu");
     panel->setAnchors(Layer::Anchors(Layer::AnchorTop) | Layer::AnchorLeft);
-    panel->setLayer(Layer::LayerOverlay);
+    panel->setLayer(Layer::LayerTop);
     panel->setExclusiveZone(-1);
     panel->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
 
@@ -226,7 +226,7 @@ class Bar : public QWidget {
     window.winId();
     auto *layer = Layer::get(window.windowHandle());
     layer->setScope("voicetype-bar");
-    layer->setLayer(Layer::LayerOverlay);
+    layer->setLayer(Layer::LayerTop);
     layer->setAnchors(Layer::Anchors(Layer::AnchorTop) | Layer::AnchorLeft);
     layer->setExclusiveZone(-1);
     layer->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);

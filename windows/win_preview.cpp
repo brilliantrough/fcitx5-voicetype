@@ -161,8 +161,10 @@ void FloatingWindow::place(POINT origin, HMONITOR display) {
   const LONG y = std::clamp(
       origin.y, area.top,
       std::max(area.top, area.bottom - monitorPixels(height(), display)));
-  SetWindowPos(handle(), HWND_TOPMOST, x, y, 0, 0,
-               SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+  const UINT flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOOWNERZORDER |
+                     (isVisible() ? 0u : SWP_NOZORDER);
+  SetWindowPos(handle(), isVisible() ? HWND_TOPMOST : nullptr, x, y, 0, 0,
+               flags);
 }
 
 WinPreview::WinPreview() : FloatingWindow(true) {

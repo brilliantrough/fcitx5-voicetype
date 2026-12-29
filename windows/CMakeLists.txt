@@ -10,8 +10,8 @@ target_link_libraries(voicetype-win-backend PUBLIC voicetype-build voicetype-win
     synchronization)
 target_sources(voicetype-desktop PRIVATE platform/update_launcher_win.cpp platform/secure_io_win.cpp platform/settings_platform_win.cpp win_hotkey_parse.cpp)
 target_link_libraries(voicetype-desktop PUBLIC voicetype-win-secfile dwmapi ole32 propsys uuid)
-add_library(voicetype-win-preview STATIC win_preview.cpp)
-target_link_libraries(voicetype-win-preview PRIVATE Qt6::Widgets voicetype-build shcore)
+add_library(voicetype-win-preview STATIC win_preview.cpp win_fullscreen.cpp)
+target_link_libraries(voicetype-win-preview PRIVATE Qt6::Widgets voicetype-build shcore dwmapi shell32)
 target_include_directories(voicetype-win-preview PRIVATE "${CMAKE_SOURCE_DIR}/desktop")
 target_link_libraries(test_win_preview PRIVATE voicetype-win-preview)
 

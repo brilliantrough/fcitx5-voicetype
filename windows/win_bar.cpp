@@ -12,11 +12,14 @@
 #endif
 #include <QVBoxLayout>
 #include <algorithm>
+#include <shellapi.h>
 #include <stdexcept>
 
 namespace vt {
 namespace {
 constexpr UINT hookMessage = WM_APP + 73;
+constexpr UINT foregroundMessage = WM_APP + 74;
+constexpr UINT appBarMessage = WM_APP + 75;
 
 QIcon trayIcon(bool recording, bool failed) {
   QPixmap image(64, 64);
@@ -59,19 +62,21 @@ WinBar::WinBar(const QString &dir)
     view_.notice.clear();
     refresh();
   });
+  fullscreenRecheck_.setSingleShot(true);
+  connect(&fullscreenRecheck_, &QTimer::timeout, this,
+          &WinBar::updateFullscreenState);
+  taskbarCreatedMessage_ = RegisterWindowMessageW(L"TaskbarCreated");
+  registerAppBar();
   connect(qApp, &QGuiApplication::screenRemoved, this, [this] {
     menu_.hide();
     restorePosition();
+    updateFullscreenState();
   });
   connect(&trayMenu_, &QMenu::aboutToShow, this, &WinBar::populateTray);
   tray_.setContextMenu(&trayMenu_);
   connect(&tray_, &QSystemTrayIcon::activated, this, [this](auto reason) {
-    if (reason == QSystemTrayIcon::Trigger) {
-      menu_.hide();
-      setVisible(!isVisible());
-      if (preview_.isVisible())
-        preview_.reposition(handle(), isVisible());
-    }
+    if (reason == QSystemTrayIcon::Trigger)
+      setUserHidden(!visibility_.userHidden);
   });
   connect(&updater_, &UpdateManager::updateAvailable, this,
           [this](const ReleaseInfo &info, bool) {
@@ -116,6 +121,7 @@ WinBar::WinBar(const QString &dir)
 }
 
 WinBar::~WinBar() {
+  unregisterAppBar();
   hook_.reset();
   controller_.stop();
   delete settings_.data();
@@ -150,7 +156,8 @@ void WinBar::reload() {
   } else {
     try {
       hook_ = std::make_unique<WinHotkeyHook>(handle(), hookMessage, monitor,
-                                              hookMode, *key);
+                                              hookMode, *key,
+                                              foregroundMessage);
     } catch (const std::exception &exception) {
       ready_ = false;
       return showFailure(QString::fromUtf8(exception.what()));
@@ -169,9 +176,68 @@ void WinBar::reload() {
 }
 
 void WinBar::wake(bool settings) {
-  if (settings)
+  if (settings) {
     openSettings(SettingsDialog::GeneralPage);
-  else {
+    return;
+  }
+  const bool wasVisible = isVisible();
+  setUserHidden(false);
+  if (wasVisible && isVisible())
+    restorePosition();
+}
+
+void WinBar::registerAppBar() {
+  APPBARDATA abd{};
+  abd.cbSize = sizeof(abd);
+  abd.hWnd = handle();
+  abd.uCallbackMessage = appBarMessage;
+  if (SHAppBarMessage(ABM_NEW, &abd) != FALSE)
+    appBarRegistered_ = true;
+}
+
+void WinBar::unregisterAppBar() {
+  if (!appBarRegistered_)
+    return;
+  APPBARDATA abd{};
+  abd.cbSize = sizeof(abd);
+  abd.hWnd = handle();
+  SHAppBarMessage(ABM_REMOVE, &abd);
+  appBarRegistered_ = false;
+}
+
+void WinBar::setUserHidden(bool hidden) {
+  visibility_.userHidden = hidden;
+  if (!hidden) {
+    visibility_.fullscreenHidden = monitorHasFullscreenWindow(
+        MonitorFromWindow(handle(), MONITOR_DEFAULTTONEAREST),
+        GetCurrentProcessId());
+  }
+  applyVisibility();
+}
+
+void WinBar::updateFullscreenState() {
+  if (dragging_)
+    return;
+  const HMONITOR display =
+      MonitorFromWindow(handle(), MONITOR_DEFAULTTONEAREST);
+  const bool fullscreen =
+      monitorHasFullscreenWindow(display, GetCurrentProcessId());
+  if (visibility_.fullscreenHidden == fullscreen)
+    return;
+  visibility_.fullscreenHidden = fullscreen;
+  applyVisibility();
+}
+
+void WinBar::applyVisibility() {
+  const bool wantVisible = visibility_.shouldShow();
+  if (wantVisible == isVisible())
+    return;
+  if (!wantVisible) {
+    menu_.hide();
+    hide();
+    if (preview_.isVisible())
+      preview_.reposition(handle(), false);
+  } else {
     show();
     restorePosition();
   }
@@ -368,12 +434,8 @@ void WinBar::togglePolish() {
 
 void WinBar::populateTray() {
   trayMenu_.clear();
-  trayMenu_.addAction(isVisible() ? "隐藏悬浮条" : "显示悬浮条", this, [this] {
-    menu_.hide();
-    setVisible(!isVisible());
-    if (preview_.isVisible())
-      preview_.reposition(handle(), isVisible());
-  });
+  trayMenu_.addAction(visibility_.userHidden ? "显示悬浮条" : "隐藏悬浮条",
+                      this, [this] { setUserHidden(!visibility_.userHidden); });
   auto *polish = trayMenu_.addAction("AI 润色", this, &WinBar::togglePolish);
   polish->setCheckable(true);
   polish->setChecked(view_.polish);
@@ -481,6 +543,18 @@ bool WinBar::nativeEvent(const QByteArray &type, void *message,
     *result = 0;
     return true;
   }
+  if (msg->message == foregroundMessage ||
+      (msg->message == appBarMessage && msg->wParam == ABN_FULLSCREENAPP)) {
+    updateFullscreenState();
+    fullscreenRecheck_.start(120);
+    *result = 0;
+    return true;
+  }
+  if (taskbarCreatedMessage_ != 0 && msg->message == taskbarCreatedMessage_) {
+    registerAppBar();
+    updateFullscreenState();
+    fullscreenRecheck_.start(120);
+  }
   return FloatingWindow::nativeEvent(type, message, result);
 }
 
@@ -538,6 +612,7 @@ void WinBar::mouseReleaseEvent(QMouseEvent *e) {
     RECT rect{};
     GetWindowRect(handle(), &rect);
     prefs_.setValue("position", QPoint(rect.left, rect.top));
+    updateFullscreenState();
     return;
   }
   if (view_.mode != pressedMode_)
@@ -597,6 +672,8 @@ QJsonObject WinBar::control(const QJsonObject &request) {
       {"menuActions", menuActions_},
       {"summary", recent_.summary},
       {"menu", menu_.isVisible()},
+      {"barVisible", isVisible()},
+      {"fullscreenHidden", visibility_.fullscreenHidden},
       {"ready", ready_},
       {"hwnd", qint64(reinterpret_cast<uintptr_t>(handle()))},
       {"menuHwnd", qint64(reinterpret_cast<uintptr_t>(menu_.handle()))},
