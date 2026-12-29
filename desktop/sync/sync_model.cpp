@@ -218,13 +218,12 @@ Obj merge(const Obj &base, const Obj &local, const Obj &remote, bool newer,
            profile["system_prompt"].toString().isEmpty();
   };
   for (auto id : order) {
-    auto item = choose(bp[id], lp[id], rp[id]);
-    if (base.isEmpty() && lp.contains(id) && rp.contains(id)) {
-      auto leftBlank = starter(lp[id].toObject()),
-           rightBlank = starter(rp[id].toObject());
-      if (leftBlank != rightBlank)
-        item = leftBlank ? rp[id] : lp[id];
-    }
+    QJsonValue item;
+    if (base.isEmpty() && lp.contains(id) && rp.contains(id) &&
+        starter(lp[id].toObject()) != starter(rp[id].toObject()))
+      item = starter(lp[id].toObject()) ? rp[id] : lp[id];
+    else
+      item = choose(bp[id], lp[id], rp[id]);
     if (!item.isUndefined())
       profiles.append(item);
   }

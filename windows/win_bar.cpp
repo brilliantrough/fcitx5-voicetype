@@ -107,9 +107,37 @@ WinBar::WinBar(const QString &dir)
   connect(&updater_, &UpdateManager::restartRequiredForUpdate, qApp,
           &QApplication::quit);
   cloud_.canApply = [this] {
-    return controller_.mode() == HookMode::Idle && !settings_;
+    return controller_.mode() == HookMode::Idle &&
+           (!settings_ || settings_->canApplySync());
   };
   connect(&cloud_, &WebDavSync::applied, this, &WinBar::reload);
+  connect(&cloud_, &WebDavSync::finished, this,
+          [this](const QString &error, const QString &warning) {
+            const QString text = !error.isEmpty() ? error : warning;
+            if (text.isEmpty()) {
+              if (failure_.startsWith(QStringLiteral("云同步："))) {
+                failure_.clear();
+                if (view_.notice.startsWith(QStringLiteral("云同步："))) {
+                  notice_.stop();
+                  view_.notice.clear();
+                }
+                refresh();
+              }
+              return;
+            }
+            if (settings_)
+              return;
+            const QString msg = QStringLiteral("云同步：%1").arg(text);
+            if (controller_.mode() == HookMode::Idle) {
+              failure_ = msg;
+              view_.notice = msg.left(26);
+              notice_.start(5000);
+              refresh();
+            }
+            if (tray_.isVisible())
+              tray_.showMessage(QStringLiteral("VoiceType 云同步"), text,
+                                QSystemTrayIcon::Warning);
+          });
   reload();
   tray_.show();
 #ifndef VOICETYPE_FIXTURE
@@ -385,8 +413,7 @@ void WinBar::openSettings(SettingsDialog::Page page) {
   if (!settings_) {
     settings_ = new SettingsDialog(prefs_, dir_, {}, ready_, recent_);
     settings_->setAttribute(Qt::WA_DeleteOnClose);
-    connect(settings_, &SettingsDialog::syncRequested, &cloud_,
-            &WebDavSync::sync);
+    settings_->attachSync(cloud_);
     connect(settings_, &SettingsDialog::settingsApplied, this, &WinBar::reload);
     connect(settings_, &SettingsDialog::skinChanged, &skins_,
             &SkinStore::reload);
@@ -623,7 +650,9 @@ void WinBar::mouseReleaseEvent(QMouseEvent *e) {
   if (row_.settings.contains(press_))
     return wake(true);
   if (row_.notice.contains(press_))
-    return openSettings(SettingsDialog::ComparePage);
+    return openSettings(view_.notice.startsWith(QStringLiteral("云同步："))
+                            ? SettingsDialog::SyncPage
+                            : SettingsDialog::ComparePage);
   if (row_.polish.contains(press_))
     return togglePolish();
   if (row_.cancel.contains(press_))

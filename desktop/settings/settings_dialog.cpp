@@ -78,10 +78,8 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   compare = new vt::ComparePage(recent);
   appearance = new vt::AppearancePage(configDir);
   cloud = new vt::SyncPage(configDir);
-  connect(cloud, &vt::SyncPage::requested, this, [this](WebDavSync::Mode mode) {
-    if (saveAll(mode))
-      accept();
-  });
+  connect(cloud, &vt::SyncPage::requested, this,
+          [this](WebDavSync::Mode mode) { saveAll(mode); });
   connect(general, &vt::GeneralPage::exportRequested, this,
           [this](const QString &path) {
             QString error;
@@ -93,9 +91,7 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   connect(general, &vt::GeneralPage::importRequested, this,
           [this](const QString &path) {
             QString error;
-            if (importConfig(path, error))
-              accept();
-            else
+            if (!importConfig(path, error))
               setFeedback(error, "error");
           });
   connect(asr, &vt::AsrPage::feedback, this, &SettingsDialog::setFeedback);
@@ -153,23 +149,20 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   feedbackLabel->setWordWrap(true);
   footerLayout->addWidget(feedbackLabel, 1);
 
-  auto *cancelBtn = new QPushButton("取消");
-  cancelBtn->setObjectName("secondaryBtn");
-  cancelBtn->setCursor(Qt::PointingHandCursor);
+  auto *closeBtn = new QPushButton("关闭");
+  closeBtn->setObjectName("secondaryBtn");
+  closeBtn->setCursor(Qt::PointingHandCursor);
   saveButton = new QPushButton("保存");
   saveButton->setObjectName("primaryBtn");
   saveButton->setCursor(Qt::PointingHandCursor);
-  footerLayout->addWidget(cancelBtn);
+  footerLayout->addWidget(closeBtn);
   footerLayout->addWidget(saveButton);
   rightLayout->addWidget(footer);
 
   root->addWidget(right, 1);
 
-  connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-  connect(saveButton, &QPushButton::clicked, this, [this] {
-    if (saveAll())
-      accept();
-  });
+  connect(closeBtn, &QPushButton::clicked, this, &QDialog::reject);
+  connect(saveButton, &QPushButton::clicked, this, [this] { saveAll(); });
 
   connect(navList, &QListWidget::currentRowChanged, this, [this](int row) {
     if (row < 0 || row >= pageStack->count())
@@ -406,11 +399,56 @@ void SettingsDialog::setFeedback(const QString &text, const QString &kind) {
   feedbackLabel->style()->polish(feedbackLabel);
 }
 
+void SettingsDialog::attachSync(WebDavSync &sync) {
+  syncAttached_ = true;
+  connect(this, &SettingsDialog::syncRequested, &sync, &WebDavSync::sync);
+  connect(&sync, &WebDavSync::applied, this, &SettingsDialog::reloadFromDisk);
+  connect(&sync, &WebDavSync::finished, this, &SettingsDialog::onSyncFinished);
+}
+
+void SettingsDialog::reloadFromDisk() {
+  source = VoiceConfig(configDir);
+  loadAll();
+}
+
+void SettingsDialog::onSyncFinished(const QString &error,
+                                    const QString &warning) {
+  if (!syncPending_) {
+    cloud->refreshStatus();
+    return;
+  }
+  syncPending_ = false;
+  cloud->setSyncing(false);
+  if (!error.isEmpty()) {
+    setFeedback(pendingMode_ == WebDavSync::Automatic
+                    ? QStringLiteral("配置已保存，同步失败：%1").arg(error)
+                    : QStringLiteral("同步失败：%1").arg(error),
+                "error");
+  } else if (!warning.isEmpty()) {
+    setFeedback(warning, "error");
+  } else {
+    setFeedback(pendingMode_ == WebDavSync::Automatic
+                    ? QStringLiteral("配置已保存，已同步")
+                    : QStringLiteral("云同步已完成"),
+                "ok");
+  }
+}
+
 void SettingsDialog::applied(WebDavSync::Mode mode) {
 #ifndef Q_OS_WIN
   notifyFcitxReload();
 #endif
-  setFeedback("配置已保存", "ok");
+  const bool runningSync = syncAttached_ && cloud->willSync(mode);
+  if (runningSync) {
+    syncPending_ = true;
+    pendingMode_ = mode;
+    cloud->setSyncing(true);
+    setFeedback(mode == WebDavSync::Automatic
+                    ? QStringLiteral("配置已保存，正在同步…")
+                    : QStringLiteral("正在同步…"));
+  } else {
+    setFeedback("配置已保存", "ok");
+  }
   emit settingsApplied();
   emit syncRequested(mode);
 }
@@ -485,8 +523,12 @@ bool SettingsDialog::importConfig(const QString &path, QString &error) {
 #endif
   if (!source.save(doc, error))
     return false;
+  loadAll();
   emit skinChanged();
+  const bool willSync = syncAttached_ && cloud->willSync(WebDavSync::Automatic);
   applied();
+  if (!willSync)
+    setFeedback("配置已导入", "ok");
   return true;
 }
 
@@ -528,6 +570,8 @@ bool SettingsDialog::saveAll(WebDavSync::Mode mode) {
              !wordbook->saveWordBookJson(error)) {
     setFeedback(error, "error");
     return false;
+  } else {
+    legacy = snapshot(legacyError);
 #endif
   }
   if (!cloud->save(error)) {

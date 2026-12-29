@@ -6,7 +6,9 @@
 #include "linux/bar/standalone_settings.h"
 #include "test_env.h"
 #include <QCheckBox>
+#include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #endif
 #include "config/quick_ops.h"
 #include <QDateTime>
@@ -84,8 +86,8 @@ static void model() {
   auto starter = set(base, "polish_profiles",
                      Arr{Obj{{"id", "volc_ark"}, {"api_key", ""}}});
   auto complete = set(base, "polish_profiles", Arr{configured});
-  CHECK(merge({}, starter, complete, true, conflict) == complete && conflict);
-  CHECK(merge({}, complete, starter, false, conflict) == complete && conflict);
+  CHECK(merge({}, starter, complete, true, conflict) == complete && !conflict);
+  CHECK(merge({}, complete, starter, false, conflict) == complete && !conflict);
   CHECK(merge(complete, starter, complete, true, conflict) == starter &&
         !conflict);
   auto merged = merge(base, local, remote, true, conflict);
@@ -161,6 +163,7 @@ struct Mock : QTcpServer {
                     return;
                 ++requests;
                 CHECK(h.contains("authorization: basic "));
+                CHECK(h.contains("accept-encoding: identity"));
                 int status = 200;
                 QByteArray out, extra;
                 if (h.startsWith("propfind ")) {
@@ -240,15 +243,21 @@ static void write(QString path, Obj o) {
   CHECK(writeOwnerOnlyFile(path, QJsonDocument(o).toJson(), error));
 }
 static QString run(WebDavSync &sync,
-                   WebDavSync::Mode mode = WebDavSync::Automatic) {
+                   WebDavSync::Mode mode = WebDavSync::Automatic,
+                   QString *warningOut = nullptr) {
   QEventLoop loop;
   QString result;
+  if (warningOut)
+    warningOut->clear();
   bool finished = false;
-  QObject::connect(&sync, &WebDavSync::finished, &loop, [&](QString e) {
-    result = e;
-    finished = true;
-    loop.quit();
-  });
+  QObject::connect(&sync, &WebDavSync::finished, &loop,
+                   [&](QString e, QString w) {
+                     result = e;
+                     if (warningOut)
+                       *warningOut = w;
+                     finished = true;
+                     loop.quit();
+                   });
   QTimer::singleShot(20000, &loop, [] { qFatal("timeout"); });
   sync.sync(mode);
   if (!finished)
@@ -333,13 +342,28 @@ static void protocol() {
   CHECK(WebDavSync::state(a.path(), error)["base_payload"] ==
         before["base_payload"]);
   int puts = m.puts;
+  QString warning;
   m.tag = "W/\"1\"";
-  CHECK(run(one).isEmpty() && m.puts == puts);
+  CHECK(run(one, WebDavSync::Automatic, &warning).isEmpty() && m.puts == puts &&
+        warning.contains("强 ETag") &&
+        WebDavSync::state(a.path(), error)["base_payload"] ==
+            before["base_payload"]);
   m.tag.clear();
-  CHECK(run(one).isEmpty() && m.puts == puts);
+  CHECK(run(one, WebDavSync::Automatic, &warning).isEmpty() && m.puts == puts &&
+        warning.contains("强 ETag") &&
+        WebDavSync::state(a.path(), error)["base_payload"] ==
+            before["base_payload"]);
   m.force = true;
-  CHECK(run(one, WebDavSync::Force).isEmpty() && m.puts == puts + 1);
+  CHECK(run(one, WebDavSync::Force, &warning).isEmpty() && m.puts == puts + 1 &&
+        warning.isEmpty());
   m.force = false;
+  // Converged read with a weak ETag must not report a false paused-push warning.
+  const auto savedTag = m.tag;
+  m.tag = "W/\"2\"";
+  CHECK(run(one, WebDavSync::Automatic, &warning).isEmpty() &&
+        m.puts == puts + 1 && warning.isEmpty() &&
+        WebDavSync::state(a.path(), error)["last_status"] == "已同步");
+  m.tag = savedTag;
   QDir backups(b.filePath("conflicts"));
   CHECK(ensureConflictDirectory(backups.path(), error));
   for (int i = 0; i < 20; ++i) {
@@ -473,6 +497,39 @@ int main(int argc, char **argv) {
   CHECK(run(publisher).isEmpty() && standalone.puts == 2);
   for (auto device : {dir, origin.path()})
     CHECK(VoiceConfig(device).root["asr"].toObject()["volcengine"] == provider);
+  // Clicking "立即同步" must keep SettingsDialog open and show live feedback.
+  {
+    edit(origin.path(), "context", "from-cloud");
+    CHECK(run(publisher).isEmpty());
+    SettingsDialog live(env.settings, dir, ini, false);
+    WebDavSync liveSync(dir);
+    liveSync.canApply = [&] { return live.canApplySync(); };
+    live.attachSync(liveSync);
+    QPushButton *syncNow = nullptr;
+    for (auto *btn : live.findChildren<QPushButton *>())
+      if (btn->text() == "立即同步")
+        syncNow = btn;
+    auto *syncStatus = live.findChild<QLabel *>("syncStatus");
+    auto *feedback = live.findChild<QLabel *>("feedbackLabel");
+    CHECK(syncNow && syncStatus && feedback);
+    QEventLoop done;
+    QObject::connect(&liveSync, &WebDavSync::finished, &done,
+                     &QEventLoop::quit);
+    live.show();
+    syncNow->click();
+    CHECK(live.isVisible() && !syncNow->isEnabled() &&
+          syncStatus->text().contains("正在同步"));
+    if (liveSync.busy()) {
+      QTimer::singleShot(5000, &done, &QEventLoop::quit);
+      done.exec();
+    }
+    CHECK(live.isVisible() && live.result() == 0 && syncNow->isEnabled() &&
+          syncStatus->text().contains("已同步") &&
+          feedback->text() == "云同步已完成" &&
+          VoiceConfig(dir).root["general"].toObject()["context"] ==
+              "from-cloud" &&
+          live.saveAll());
+  }
 #endif
   model();
   protocol();

@@ -2,6 +2,7 @@
 #include "config/secure_io.h"
 #include "settings_theme.h"
 #include <QCheckBox>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QFormLayout>
 #include <QJsonDocument>
@@ -49,20 +50,14 @@ SyncPage::SyncPage(QString dir)
   static_cast<QVBoxLayout *>(card->layout())->addLayout(form);
   auto actions = makeCard(
       "同步状态",
-      "立即同步会保存并关闭设置。发生冲突时保留双方副本，可在本机查看。");
+      "保存当前配置并执行云同步。发生冲突时保留双方副本，可在本机查看。");
   layout->addWidget(actions);
-  auto status = new QLabel;
-  status->setTextFormat(Qt::PlainText);
-  status->setWordWrap(true);
-  status->setObjectName("syncStatus");
-  actions->layout()->addWidget(status);
-  QString error;
-  auto state = WebDavSync::state(dir, error);
-  status->setText(!loadError_.isEmpty() ? loadError_
-                  : !error.isEmpty()
-                      ? error
-                      : state.value("last_status").toString("尚未同步") + "  " +
-                            state.value("last_sync_at").toString());
+  status_ = new QLabel;
+  status_->setTextFormat(Qt::PlainText);
+  status_->setWordWrap(true);
+  status_->setObjectName("syncStatus");
+  actions->layout()->addWidget(status_);
+  refreshStatus();
   auto buttons = new QHBoxLayout;
   auto button = [buttons](QString text) {
     auto btn = new QPushButton(text);
@@ -71,28 +66,31 @@ SyncPage::SyncPage(QString dir)
     return btn;
   };
   auto test = button("测试 WebDAV 连接");
-  connect(test, &QPushButton::clicked, this, [this, status, test] {
+  connect(test, &QPushButton::clicked, this, [this, test] {
     QString error;
     auto target = DavTarget::parse(values(), error);
     if (!error.isEmpty())
-      return status->setText(error);
+      return status_->setText(error);
     auto client = new WebDavClient(target, this);
     test->setEnabled(false);
-    status->setText("正在测试连接…");
-    client->test([status, test, client](DavResult r) {
+    status_->setText("正在测试连接…");
+    client->test([this, test, client](DavResult r) {
       client->deleteLater();
       test->setEnabled(true);
-      status->setText(r.error.isEmpty() ? "连接成功" : r.error);
+      status_->setText(r.error.isEmpty() ? "连接成功" : r.error);
     });
   });
-  auto now = button("立即同步"), force = button("覆盖上传（强制）");
-  for (auto btn : {now, force}) {
+  now_ = button("立即同步");
+  force_ = button("覆盖上传（强制）");
+  for (auto btn : {now_, force_})
     btn->setEnabled(enabled());
-    connect(enable_, &QCheckBox::toggled, btn, &QPushButton::setEnabled);
-  }
-  connect(now, &QPushButton::clicked, this,
+  connect(enable_, &QCheckBox::toggled, this, [this](bool on) {
+    now_->setEnabled(on && !syncing_);
+    force_->setEnabled(on && !syncing_);
+  });
+  connect(now_, &QPushButton::clicked, this,
           [this] { emit requested(WebDavSync::Manual); });
-  connect(force, &QPushButton::clicked, this, [this] {
+  connect(force_, &QPushButton::clicked, this, [this] {
     if (QMessageBox::warning(
             this, "确认覆盖上传",
             "若服务端没有强 "
@@ -101,20 +99,49 @@ SyncPage::SyncPage(QString dir)
             QMessageBox::Cancel) == QMessageBox::Yes)
       emit requested(WebDavSync::Force);
   });
-  connect(button("打开冲突备份目录"), &QPushButton::clicked, this,
-          [this, status] {
-            QString error;
-            auto path = dir_ + "conflicts";
-            if (!ensureConflictDirectory(path, error))
-              status->setText(error);
-            else
-              QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-          });
+  connect(button("打开冲突备份目录"), &QPushButton::clicked, this, [this] {
+    QString error;
+    auto path = dir_ + "conflicts";
+    if (!ensureConflictDirectory(path, error))
+      status_->setText(error);
+    else
+      QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+  });
   buttons->addStretch();
   static_cast<QVBoxLayout *>(actions->layout())->addLayout(buttons);
   layout->addStretch();
 }
 bool SyncPage::enabled() const { return enable_->isChecked(); }
+bool SyncPage::willSync(WebDavSync::Mode mode) const {
+  return enabled() && (mode != WebDavSync::Automatic || automatic_->isChecked());
+}
+void SyncPage::setSyncing(bool syncing) {
+  syncing_ = syncing;
+  const bool allow = enabled() && !syncing_;
+  now_->setEnabled(allow);
+  force_->setEnabled(allow);
+  if (syncing_)
+    status_->setText("正在同步…");
+  else
+    refreshStatus();
+}
+void SyncPage::refreshStatus() {
+  if (!loadError_.isEmpty())
+    return status_->setText(loadError_);
+  QString error;
+  const auto state = WebDavSync::state(dir_, error);
+  if (!error.isEmpty())
+    return status_->setText(error);
+  auto text = state.value("last_status").toString("尚未同步");
+  const auto rawTime = state.value("last_sync_at").toString();
+  if (!rawTime.isEmpty()) {
+    const auto dt = QDateTime::fromString(rawTime, Qt::ISODateWithMs);
+    text += "  " +
+            (dt.isValid() ? dt.toLocalTime().toString("yyyy-MM-dd HH:mm:ss")
+                          : rawTime);
+  }
+  status_->setText(text);
+}
 QJsonObject SyncPage::values() const {
   return {{"webdav_schema_version", 1},
           {"enabled", enabled()},

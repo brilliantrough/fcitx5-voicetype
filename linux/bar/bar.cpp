@@ -68,6 +68,7 @@ class Bar : public QWidget {
   BarView view;
   QElapsedTimer elapsed;
   QTimer clock, hint, notice;
+  QString noticeText;
   RecentComparison recent;
 
   QWidget quickMenu{nullptr, Qt::FramelessWindowHint |
@@ -101,7 +102,7 @@ class Bar : public QWidget {
     pressedMode.clear();
     preview.hide();
     syncBarLabels();
-    view.notice = notice.isActive() ? recent.summary : QString();
+    view.notice = notice.isActive() ? noticeText : QString();
     row = skins.current().layout(view);
     setFixedSize(row.size);
     Layer::get(windowHandle())->setDesiredSize(size());
@@ -297,6 +298,7 @@ private slots:
     if (activeSettings)
       activeSettings->setRecentComparison(recent);
     if (view.mode == "idle" && reason != "raw") {
+      noticeText = recent.summary;
       notice.start(2600);
       resizeBar();
     }
@@ -314,11 +316,32 @@ public:
       : QWidget(nullptr, Qt::FramelessWindowHint |
                              Qt::WindowDoesNotAcceptFocus | Qt::Tool) {
     setupBarWindow(*this);
-    cloud.canApply = [this] { return !activeSettings && fcitxIdle(); };
+    cloud.canApply = [this] {
+      return fcitxIdle() && (!activeSettings || activeSettings->canApplySync());
+    };
     connect(&cloud, &WebDavSync::applied, this, [this] {
       notifyFcitxReload();
       resizeBar();
     });
+    connect(&cloud, &WebDavSync::finished, this,
+            [this](const QString &error, const QString &warning) {
+              const QString text = !error.isEmpty() ? error : warning;
+              if (text.isEmpty()) {
+                if (notice.isActive() &&
+                    noticeText.startsWith(QStringLiteral("云同步："))) {
+                  notice.stop();
+                  noticeText.clear();
+                  resizeBar();
+                }
+                return;
+              }
+              if (!activeSettings &&
+                  (view.mode == "idle" || view.mode == "offline")) {
+                noticeText = QStringLiteral("云同步：%1").arg(text).left(26);
+                notice.start(5000);
+                resizeBar();
+              }
+            });
     QTimer::singleShot(2000, this, [this] { cloud.sync(); });
     setCursor(Qt::PointingHandCursor);
     preview.installEventFilter(this);
@@ -410,7 +433,7 @@ private:
     SettingsDialog dialog(settings, config, fcitxConfig, view.mode != "offline",
                           recent);
     activeSettings = &dialog;
-    connect(&dialog, &SettingsDialog::syncRequested, &cloud, &WebDavSync::sync);
+    dialog.attachSync(cloud);
     connect(&dialog, &SettingsDialog::skinChanged, &skins, &SkinStore::reload);
     connect(&dialog, &SettingsDialog::comparisonCleared, this, [this] {
       recent = {};
@@ -475,10 +498,12 @@ public:
       openSettings(SettingsDialog::GeneralPage);
     } else if (compact && row.profile.contains(press)) {
       toggleQuickMenu();
+    } else if (compact && row.notice.contains(press)) {
+      openSettings(noticeText.startsWith(QStringLiteral("云同步："))
+                       ? SettingsDialog::SyncPage
+                       : SettingsDialog::ComparePage);
     } else if (view.mode == "offline") {
       request("State");
-    } else if (pressedMode == "idle" && row.notice.contains(press)) {
-      openSettings(SettingsDialog::ComparePage);
     } else if (pressedMode == "idle" && row.polish.contains(press)) {
       togglePolishFlag();
     } else if ((view.mode == "recording" || view.mode == "finishing" ||

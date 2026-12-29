@@ -40,6 +40,8 @@ public:
 
   void selectPage(Page page, const QString &pickedWrongWord = {});
   void setRecentComparison(const RecentComparison &recent);
+  void attachSync(WebDavSync &sync);
+  bool canApplySync() const { return syncPending_; }
   bool saveAll(WebDavSync::Mode mode = WebDavSync::Automatic);
   bool exportConfig(const QString &path, QString &error);
   bool importConfig(const QString &path, QString &error);
@@ -54,6 +56,8 @@ private:
   void buildUi(const RecentComparison &recent);
   QWidget *buildSidebar();
   void loadAll();
+  void reloadFromDisk();
+  void onSyncFinished(const QString &error, const QString &warning);
 #ifndef Q_OS_WIN
   void loadFcitxIni();
   bool saveFcitxIni(QString &error);
@@ -67,6 +71,9 @@ private:
   VoiceConfig source;
   QString fcitxPath;
   bool online = false;
+  bool syncAttached_ = false;
+  bool syncPending_ = false;
+  WebDavSync::Mode pendingMode_ = WebDavSync::Automatic;
   QString themeMode = QStringLiteral("auto");
 
   // Sidebar & header

@@ -205,12 +205,13 @@ void WebDavSync::received(DavResult r) {
   });
 }
 void WebDavSync::upload() {
-  if (condition_.isEmpty() && mode_ != Force) {
-    warning_ += " 服务端未返回强 ETag，为防覆盖已暂停自动推送";
-    return commit();
-  }
   if (body_.isEmpty())
     return commit();
+  if (condition_.isEmpty() && mode_ != Force) {
+    const QString paused = "服务端未返回强 ETag，为防覆盖已暂停自动推送";
+    warning_ = warning_.isEmpty() ? paused : warning_ + " " + paused;
+    return commit();
+  }
   auto put = [this](DavResult res) {
     if (!res.error.isEmpty())
       return finish(res.error);
@@ -263,10 +264,11 @@ void WebDavSync::finish(QString error) {
   if (!writeOwnerOnlyFile(dir_ + "sync_state.json",
                           QJsonDocument(state_).toJson(), failure))
     error = failure;
+  const QString warning = error.isEmpty() ? warning_ : QString();
   bool repeat = pending_ && error.isEmpty();
   cancel();
   if (repeat)
     sync();
   else
-    emit finished(error);
+    emit finished(error, warning);
 }

@@ -140,6 +140,18 @@ int main(int argc, char **argv) {
       !vt::switchActivePolishProfile(voiceDir, "b", problem) ||
       unified.saveAll())
     qFatal("Unified save, quick switch or stale write protection failed");
+  {
+    SettingsDialog stayOpen(settings, voiceDir, fcitxIni, true);
+    stayOpen.show();
+    auto *saveBtn = stayOpen.findChild<QPushButton *>("primaryBtn");
+    auto *feedback = stayOpen.findChild<QLabel *>("feedbackLabel");
+    if (!saveBtn || !feedback)
+      qFatal("Missing Save button or feedback label");
+    saveBtn->click();
+    if (!stayOpen.isVisible() || stayOpen.result() != 0 ||
+        feedback->text() != "配置已保存")
+      qFatal("Clicking Save unexpectedly closed SettingsDialog or hid feedback");
+  }
   const VoiceConfig saved(voiceDir);
   const auto general = saved.root["general"].toObject();
   const auto polish = saved.root["polish"].toObject();

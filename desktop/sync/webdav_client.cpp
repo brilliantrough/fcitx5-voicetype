@@ -85,6 +85,9 @@ void WebDavClient::request(QByteArray method, QUrl url, Done done,
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                    QNetworkRequest::ManualRedirectPolicy);
   req.setRawHeader("Authorization", target_.auth);
+  // Request uncompressed bodies so reverse proxies (e.g. Nginx) do not weaken
+  // strong ETags to W/"..." on gzip-compressed application/json responses.
+  req.setRawHeader("Accept-Encoding", "identity");
   if (method == "PROPFIND")
     req.setRawHeader("Depth", "0");
   if (method == "PUT") {

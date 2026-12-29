@@ -14,7 +14,7 @@ public:
   void cancel();
   bool busy() const { return client_ != nullptr; }
 signals:
-  void finished(QString error);
+  void finished(QString error, QString warning = {});
   void applied();
 
 private:
