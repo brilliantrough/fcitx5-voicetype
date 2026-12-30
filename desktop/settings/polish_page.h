@@ -23,6 +23,8 @@ public:
   PolishPage(const VoiceConfig &config, const QString &dir);
   void loadPolishJson();
   bool savePolishJson(QString &error, QJsonObject *config = nullptr);
+  QList<PolishProfile> currentProfiles();
+  QString currentActiveProfileId() const { return activeProfileId; }
 
 signals:
   void feedback(const QString &text, const QString &kind);
@@ -53,6 +55,7 @@ private:
   QSpinBox *polishMaxTokensSpin = nullptr;
   QSpinBox *polishTimeoutBaseSpin = nullptr;
   QSpinBox *polishTimeoutMaxSpin = nullptr;
+  QCheckBox *polishAutoRetryCheck = nullptr;
   QPlainTextEdit *polishPromptEdit = nullptr;
   QPushButton *testPolishBtn = nullptr;
   QLabel *testPolishStatus = nullptr;

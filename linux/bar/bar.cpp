@@ -299,7 +299,7 @@ private slots:
       activeSettings->setRecentComparison(recent);
     if (view.mode == "idle" && reason != "raw") {
       noticeText = recent.summary;
-      notice.start(2600);
+      notice.start(recent.polishFailed ? 6000 : 2600);
       resizeBar();
     }
   }
@@ -440,6 +440,8 @@ private:
       notice.stop();
       resizeBar();
     });
+    connect(&dialog, &SettingsDialog::comparisonUpdated, this,
+            [this](const RecentComparison &updated) { recent = updated; });
     connect(&dialog, &SettingsDialog::settingsApplied, this, [this] {
       resizeBar();
       request("State");

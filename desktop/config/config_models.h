@@ -8,6 +8,7 @@ struct RecentComparison {
   QString summary;
   QString raw;
   QString committed;
+  bool polishFailed = false;
 };
 
 struct QuickProfileItem {
@@ -29,8 +30,8 @@ struct PolishProfile {
   int thinkingBudget = 1024;
   QString reasoningEffort = QStringLiteral("default");
   int maxTokens = 0;
-  int timeoutBaseSec = 5;
-  int timeoutMaxSec = 30;
+  int timeoutBaseSec = 15;
+  int timeoutMaxSec = 60;
   QString systemPrompt;
 };
 

@@ -151,19 +151,25 @@ PolishPage::PolishPage(const VoiceConfig &config, const QString &dir)
   auto *timeoutRow = new QHBoxLayout;
   timeoutRow->setSpacing(10);
   polishTimeoutBaseSpin = new QSpinBox;
-  polishTimeoutBaseSpin->setRange(3, 60);
+  polishTimeoutBaseSpin->setRange(3, 120);
   polishTimeoutBaseSpin->setSuffix(" 秒");
-  polishTimeoutBaseSpin->setValue(5);
+  polishTimeoutBaseSpin->setValue(15);
   polishTimeoutMaxSpin = new QSpinBox;
-  polishTimeoutMaxSpin->setRange(3, 120);
+  polishTimeoutMaxSpin->setRange(3, 300);
   polishTimeoutMaxSpin->setSuffix(" 秒");
-  polishTimeoutMaxSpin->setValue(30);
+  polishTimeoutMaxSpin->setValue(60);
   timeoutRow->addWidget(new QLabel("基础"));
   timeoutRow->addWidget(polishTimeoutBaseSpin);
   timeoutRow->addWidget(new QLabel("上限"));
   timeoutRow->addWidget(polishTimeoutMaxSpin);
   timeoutRow->addStretch(1);
   reasonForm->addRow("超时", timeoutRow);
+
+  polishAutoRetryCheck = new QCheckBox("超时或接口异常时自动重试一次");
+  polishAutoRetryCheck->setObjectName("polishAutoRetry");
+  polishAutoRetryCheck->setToolTip(
+      "开启后，润色超时或接口出错会自动再请求一次（可能产生额外接口费用）");
+  reasonForm->addRow("失败重试", polishAutoRetryCheck);
 
   qobject_cast<QVBoxLayout *>(reasonCard->layout())->addLayout(reasonForm);
   layout->addWidget(reasonCard);
@@ -247,6 +253,7 @@ void PolishPage::loadPolishJson() {
   polishProfiles.clear();
   editingProfileIdx = -1;
   activeProfileId = QStringLiteral("volc_ark");
+  polishAutoRetryCheck->setChecked(false);
   auto obj = source.root.value("polish").toObject();
   polishEnabledCheck->setChecked(
       source.unified() ? obj.value("enabled").toBool()
@@ -257,24 +264,18 @@ void PolishPage::loadPolishJson() {
     volc.id = QStringLiteral("volc_ark");
     volc.name = QStringLiteral("火山方舟（默认）");
     volc.protocol = QStringLiteral("volc_ark");
-    volc.timeoutBaseSec = 5;
-    volc.timeoutMaxSec = 30;
 
     PolishProfile oai;
     oai.id = QStringLiteral("openai_chat");
     oai.name = QStringLiteral("OpenAI 兼容");
     oai.protocol = QStringLiteral("openai_chat");
     oai.reasoningEffort = QStringLiteral("low");
-    oai.timeoutBaseSec = 10;
-    oai.timeoutMaxSec = 45;
 
     PolishProfile ant;
     ant.id = QStringLiteral("anthropic_messages");
     ant.name = QStringLiteral("Anthropic Claude");
     ant.protocol = QStringLiteral("anthropic_messages");
     ant.maxTokens = 2048;
-    ant.timeoutBaseSec = 10;
-    ant.timeoutMaxSec = 45;
 
     polishProfiles = {volc, oai, ant};
   };
@@ -304,9 +305,9 @@ void PolishPage::loadPolishJson() {
     if (p.reasoningEffort.isEmpty())
       p.reasoningEffort = QStringLiteral("default");
     p.maxTokens = std::clamp(o["max_tokens"].toInt(0), 0, 65536);
-    p.timeoutBaseSec = std::clamp(o["timeout_base_sec"].toInt(5), 3, 60);
+    p.timeoutBaseSec = std::clamp(o["timeout_base_sec"].toInt(15), 3, 120);
     p.timeoutMaxSec =
-        std::clamp(o["timeout_max_sec"].toInt(30), p.timeoutBaseSec, 120);
+        std::clamp(o["timeout_max_sec"].toInt(60), p.timeoutBaseSec, 300);
     p.systemPrompt = o["system_prompt"].toString();
     return p;
   };
@@ -339,6 +340,7 @@ void PolishPage::loadPolishJson() {
     }
     obj = doc.object();
   }
+  polishAutoRetryCheck->setChecked(obj.value("auto_retry").toBool(false));
   if (obj.contains("profiles") && obj["profiles"].isArray() &&
       !obj["profiles"].toArray().isEmpty()) {
     const auto arr = obj["profiles"].toArray();
@@ -435,9 +437,9 @@ void PolishPage::loadProfileToEditor(int index) {
   polishEffortCombo->setCurrentIndex(eIdx >= 0 ? eIdx : 0);
   polishBudgetSpin->setValue(p.thinkingBudget);
   polishMaxTokensSpin->setValue(std::clamp(p.maxTokens, 0, 65536));
-  polishTimeoutBaseSpin->setValue(std::clamp(p.timeoutBaseSec, 3, 60));
+  polishTimeoutBaseSpin->setValue(std::clamp(p.timeoutBaseSec, 3, 120));
   polishTimeoutMaxSpin->setValue(
-      std::clamp(p.timeoutMaxSec, polishTimeoutBaseSpin->value(), 120));
+      std::clamp(p.timeoutMaxSec, polishTimeoutBaseSpin->value(), 300));
   polishPromptEdit->setPlainText(p.systemPrompt);
   testPolishStatus->clear();
   updatePolishUi(false);
@@ -534,8 +536,6 @@ void PolishPage::addPolishProfile() {
   next.name = QString("自定义实例 %1").arg(num);
   next.protocol = QStringLiteral("openai_chat");
   next.reasoningEffort = QStringLiteral("low");
-  next.timeoutBaseSec = 10;
-  next.timeoutMaxSec = 45;
   polishProfiles.append(next);
   const int newIdx = static_cast<int>(polishProfiles.size()) - 1;
   editingProfileIdx = newIdx;
@@ -670,7 +670,8 @@ bool PolishPage::savePolishJson(QString &error, QJsonObject *config) {
     }
   }
 
-  if (config || anyConfigured || arkExists || wantEnable) {
+  if (config || anyConfigured || arkExists || wantEnable ||
+      polishAutoRetryCheck->isChecked()) {
     QJsonArray arr;
     for (const auto &p : polishProfiles) {
       arr.append(QJsonObject{
@@ -691,6 +692,7 @@ bool PolishPage::savePolishJson(QString &error, QJsonObject *config) {
     }
     QJsonObject doc{
         {"active_profile", activeProfileId},
+        {"auto_retry", polishAutoRetryCheck->isChecked()},
         {"profiles", arr},
     };
     if (config) {
@@ -720,6 +722,11 @@ bool PolishPage::savePolishJson(QString &error, QJsonObject *config) {
     return false;
   }
   return true;
+}
+
+QList<PolishProfile> PolishPage::currentProfiles() {
+  syncEditorToProfile();
+  return polishProfiles;
 }
 
 #ifndef VOICETYPE_FIXTURE

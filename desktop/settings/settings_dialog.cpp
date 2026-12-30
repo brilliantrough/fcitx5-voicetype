@@ -75,7 +75,11 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
   asr = new vt::AsrPage(source, configDir);
   polish = new vt::PolishPage(source, configDir);
   wordbook = new vt::WordBookPage(source, configDir);
-  compare = new vt::ComparePage(recent);
+  compare = new vt::ComparePage(recent, [this] {
+    return vt::PolishContext{polish->currentProfiles(),
+                             polish->currentActiveProfileId(),
+                             general->hotwords(), wordbook->activeHints()};
+  });
   appearance = new vt::AppearancePage(configDir);
   cloud = new vt::SyncPage(configDir);
   connect(cloud, &vt::SyncPage::requested, this,
@@ -109,6 +113,10 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
           [this](const QString &picked) { selectPage(WordBookPage, picked); });
   connect(compare, &vt::ComparePage::comparisonCleared, this,
           &SettingsDialog::comparisonCleared);
+  connect(compare, &vt::ComparePage::comparisonUpdated, this,
+          &SettingsDialog::comparisonUpdated);
+  connect(compare, &vt::ComparePage::feedback, this,
+          &SettingsDialog::setFeedback);
   connect(appearance, &vt::AppearancePage::openRequested, this, [this] {
     QString error;
     if (!prepareSkinDirectory(source, error)) {
@@ -169,6 +177,8 @@ void SettingsDialog::buildUi(const RecentComparison &recent) {
       return;
     pageStack->setCurrentIndex(row);
     pageTitle->setText(navList->item(row)->text());
+    if (row == static_cast<int>(ComparePage))
+      compare->refreshProfiles();
   });
   navList->setCurrentRow(0);
 }
@@ -282,6 +292,7 @@ void SettingsDialog::loadAll() {
   asr->load();
   polish->loadPolishJson();
   wordbook->loadWordBookJson();
+  compare->refreshProfiles();
   appearance->reloadSkins(source.skin(settings));
 }
 #ifndef Q_OS_WIN

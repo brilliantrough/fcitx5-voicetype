@@ -49,6 +49,10 @@ int main(int argc, char **argv) {
     qFatal("Missing polish instance key/model editors");
   keyEdit->setText("ant-key-2");
   modelEdit->setText("claude-sonnet-4-5");
+  auto *autoRetry = dlg.findChild<QCheckBox *>("polishAutoRetry");
+  if (!autoRetry || autoRetry->isChecked())
+    qFatal("Missing polishAutoRetry in legacy settings");
+  autoRetry->setChecked(true);
   setActiveBtn->click();
   if (!dlg.saveAll())
     qFatal("SettingsDialog::saveAll failed");
@@ -63,9 +67,9 @@ int main(int argc, char **argv) {
   const auto arkDoc = QJsonDocument::fromJson(savedArk.readAll()).object();
   const auto profiles = arkDoc["profiles"].toArray();
   if (arkDoc["active_profile"].toString() != "anthropic_messages" ||
-      profiles.size() != 3)
+      !arkDoc["auto_retry"].toBool() || profiles.size() != 3)
     qFatal(
-        "ark.json did not persist active_profile and multi-instance profiles");
+        "ark.json did not persist active_profile, auto_retry and profiles");
   const auto volcObj = profiles.at(0).toObject();
   const auto antObj = profiles.at(2).toObject();
   if (volcObj["api_key"].toString() != "old-key" ||
@@ -269,6 +273,7 @@ int main(int argc, char **argv) {
           "ark-seed" ||
       doc["polish"].toObject()["profiles"].toArray().size() != 4 ||
       !doc["polish"].toObject()["enabled"].toBool() ||
+      !doc["polish"].toObject()["auto_retry"].toBool() ||
       !QFile::exists(bookPath))
     qFatal("Migration lost legacy settings");
   seedPrivateFile(asrPath, "{");

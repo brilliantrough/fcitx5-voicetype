@@ -1,5 +1,4 @@
 //! Personal substitutions run on the local ASR final, never on drafts or audio.
-use crate::polish;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 #[cfg(unix)]
@@ -158,7 +157,14 @@ fn apply(raw: &str, rules: &[(&str, &str)]) -> Option<String> {
             rest = &rest[c.len_utf8()..];
         }
     }
-    (text != raw && polish::same_numbers(raw, &text)).then_some(text)
+    (text != raw && same_numbers(raw, &text)).then_some(text)
+}
+
+fn same_numbers(raw: &str, text: &str) -> bool {
+    fn numbers(s: &str) -> impl Iterator<Item = &str> {
+        s.split(|c: char| !c.is_numeric()).filter(|s| !s.is_empty())
+    }
+    numbers(raw).eq(numbers(text))
 }
 
 #[cfg(test)]

@@ -1,15 +1,22 @@
 #include "config/quick_ops.h"
 #include "settings/settings_dialog.h"
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTimer>
 #ifdef Q_OS_WIN
 #include "config/secure_io.h"
 #include "settings/platform_hooks.h"
@@ -27,6 +34,20 @@ int main(int argc, char **argv) {
       normalizePolishEndpoint("anthropic_messages", "https://claude.example") !=
           "https://claude.example/v1/messages")
     qFatal("Unexpected polish endpoint normalization");
+
+  {
+    const auto trunc = RecentComparison::fromDelivery(
+        "原文", "原文", "rejected:truncated", 1250);
+    const auto corrEmpty = RecentComparison::fromDelivery(
+        "识别蓝图", "识别Blue", "corrected:rejected:empty", 800);
+    const auto ok =
+        RecentComparison::fromDelivery("原文", "润色稿", "edited", 600);
+    if (!trunc.polishFailed || !trunc.summary.contains("输出被截断") ||
+        !corrEmpty.polishFailed ||
+        !corrEmpty.summary.contains("已纠错 · 模型返回空内容") ||
+        ok.polishFailed || !ok.summary.contains("润色完成"))
+      qFatal("Unexpected RecentComparison delivery summary or polishFailed");
+  }
 
   QTemporaryDir cfgRoot;
   if (!cfgRoot.isValid())
@@ -143,6 +164,10 @@ int main(int argc, char **argv) {
   {
     SettingsDialog stayOpen(settings, voiceDir, fcitxIni, true);
     stayOpen.show();
+    auto *autoRetry = stayOpen.findChild<QCheckBox *>("polishAutoRetry");
+    if (!autoRetry || autoRetry->isChecked())
+      qFatal("polishAutoRetry checkbox missing or unexpectedly enabled");
+    autoRetry->setChecked(true);
     auto *saveBtn = stayOpen.findChild<QPushButton *>("primaryBtn");
     auto *feedback = stayOpen.findChild<QLabel *>("feedbackLabel");
     if (!saveBtn || !feedback)
@@ -159,7 +184,8 @@ int main(int argc, char **argv) {
   const auto savedProfiles = polish["profiles"].toArray();
   const auto volc = saved.root["asr"].toObject()["volcengine"].toObject();
   if (!saved.error.isEmpty() || !polish["enabled"].toBool() ||
-      !book["enabled"].toBool() || book["words"].toObject()["蓝图"] != "Blue" ||
+      !polish["auto_retry"].toBool() || !book["enabled"].toBool() ||
+      book["words"].toObject()["蓝图"] != "Blue" ||
       polish["active_profile"] != "b" || savedProfiles.size() != 2 ||
       savedProfiles[0].toObject()["thinking_budget"].toInt(-1) != 0 ||
       savedProfiles[1].toObject()["thinking_budget"].toInt() != 3072 ||
@@ -228,9 +254,144 @@ int main(int argc, char **argv) {
   for (const auto *invalid :
        {"{", R"({"schema_version":2})",
         R"({"schema_version":1,"polish":{"enabled":"false"}})",
+        R"({"schema_version":1,"polish":{"auto_retry":"true"}})",
         R"({"schema_version":1,"corrections":{"words":{"a":2}}})"}) {
     seed(invalid);
     reject();
+  }
+  // Exercise ComparePage one-click re-polish and explicit copy over loopback.
+  {
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost))
+      qFatal("Cannot bind loopback polish server");
+    int reqCount = 0;
+    QByteArray capturedBody;
+    QByteArray capturedAuth;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+      auto *sock = server.nextPendingConnection();
+      QObject::connect(sock, &QTcpSocket::readyRead, sock,
+                       [&, sock, buf = QByteArray{}]() mutable {
+                         buf += sock->readAll();
+                         const int end = buf.indexOf("\r\n\r\n");
+                         if (end < 0)
+                           return;
+                         const auto head = buf.left(end);
+                         const auto body = buf.mid(end + 4);
+                         int need = 0;
+                         for (const auto &line : head.split('\n')) {
+                           if (line.toLower().startsWith("content-length:"))
+                             need = line.mid(15).trimmed().toInt();
+                           if (line.toLower().startsWith("authorization:"))
+                             capturedAuth = line.mid(14).trimmed();
+                         }
+                         if (body.size() < need)
+                           return;
+                         capturedBody = body;
+                         ++reqCount;
+                         QByteArray reply;
+                         if (reqCount == 1) {
+                           reply = QJsonDocument(QJsonObject{
+                               {"choices",
+                                QJsonArray{QJsonObject{
+                                    {"finish_reason", "stop"},
+                                    {"message",
+                                     QJsonObject{
+                                         {"content",
+                                          "<think>ok</think>检查一下 Blue。\n第 2 点没问题。"}}}}}}})
+                                       .toJson(QJsonDocument::Compact);
+                         } else {
+                           reply = QJsonDocument(QJsonObject{
+                               {"choices",
+                                QJsonArray{QJsonObject{
+                                    {"finish_reason", "length"},
+                                    {"message",
+                                     QJsonObject{{"content", "截断"}}}}}}})
+                                       .toJson(QJsonDocument::Compact);
+                         }
+                         sock->write(
+                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             "Connection: close\r\nContent-Length: " +
+                             QByteArray::number(reply.size()) + "\r\n\r\n" +
+                             reply);
+                         sock->disconnectFromHost();
+                       });
+    });
+
+    auto loopbackDoc = initial;
+    loopbackDoc["corrections"] = QJsonObject{
+        {"enabled", true}, {"words", QJsonObject{{"蓝图", "Blue"}}}};
+    loopbackDoc["polish"] = QJsonObject{
+        {"enabled", true},
+        {"auto_retry", false},
+        {"active_profile", "loop"},
+        {"profiles",
+         QJsonArray{QJsonObject{
+             {"id", "loop"},
+             {"name", "本地回路"},
+             {"protocol", "openai_chat"},
+             {"base_url",
+              QString("http://127.0.0.1:%1/v1").arg(server.serverPort())},
+             {"api_key", "loop-key"},
+             {"model", "loop-model"},
+             {"timeout_base_sec", 90},
+             {"timeout_max_sec", 240}}}}};
+    seed(QJsonDocument(loopbackDoc).toJson());
+
+    const auto failed = RecentComparison::fromDelivery(
+        "呃，检查一下蓝图", "呃，检查一下蓝图", "timeout", 15000);
+    SettingsDialog cmpDlg(settings, voiceDir, fcitxIni, true, failed);
+    cmpDlg.selectPage(SettingsDialog::ComparePage);
+    auto *repolishBtn = cmpDlg.findChild<QPushButton *>("repolishBtn");
+    auto *copyBtn = cmpDlg.findChild<QPushButton *>("copyResultBtn");
+    auto *afterBox = cmpDlg.findChild<QPlainTextEdit *>("compareAfter");
+    auto *feedback = cmpDlg.findChild<QLabel *>("feedbackLabel");
+    if (!repolishBtn || !copyBtn || !afterBox || !feedback ||
+        !repolishBtn->isEnabled())
+      qFatal("Missing or disabled ComparePage re-polish controls");
+
+    RecentComparison updated;
+    QEventLoop loop;
+    QObject::connect(&cmpDlg, &SettingsDialog::comparisonUpdated, &loop,
+                     [&](const RecentComparison &r) {
+                       updated = r;
+                       loop.quit();
+                     });
+    QTimer::singleShot(5000, &loop, [] { qFatal("re-polish loopback timeout"); });
+    repolishBtn->click();
+    loop.exec();
+
+    const auto reqObj = QJsonDocument::fromJson(capturedBody).object();
+    const auto sysPrompt =
+        reqObj["messages"].toArray().at(0).toObject()["content"].toString();
+    if (reqCount != 1 || capturedAuth != "Bearer loop-key" ||
+        !sysPrompt.contains("术语参考：VoiceType") ||
+        !sysPrompt.contains("蓝图 → Blue") ||
+        afterBox->toPlainText() != "检查一下 Blue。第 2 点没问题。" ||
+        updated.committed != "检查一下 Blue。第 2 点没问题。" ||
+        updated.polishFailed)
+      qFatal("ComparePage re-polish request or result mismatch");
+
+    copyBtn->click();
+    if (QApplication::clipboard() &&
+        QApplication::clipboard()->text() != "检查一下 Blue。第 2 点没问题。")
+      qFatal("Copy button did not copy re-polished text");
+
+    // Failed re-polish must keep existing result intact and show error feedback.
+    QEventLoop failLoop;
+    QTimer poll;
+    poll.setInterval(15);
+    QObject::connect(&poll, &QTimer::timeout, &failLoop, [&] {
+      if (repolishBtn->isEnabled() && reqCount >= 2)
+        failLoop.quit();
+    });
+    QTimer::singleShot(5000, &failLoop,
+                       [] { qFatal("re-polish failure test timeout"); });
+    repolishBtn->click();
+    poll.start();
+    failLoop.exec();
+    if (afterBox->toPlainText() != "检查一下 Blue。第 2 点没问题。" ||
+        !feedback->text().contains("截断"))
+      qFatal("Failed re-polish clobbered text or hid truncation reason");
   }
   seed(QJsonDocument(initial).toJson());
 #ifdef Q_OS_WIN

@@ -39,9 +39,11 @@ def services():
         def do_POST(self):
             data = self.rfile.read(int(self.headers['Content-Length']))
             posts.append((self.headers.get('Authorization'), data))
-            text = '请打开蓝图。' if len(posts) == 1 else '改成 128。'
-            body = json.dumps({'choices': [{'finish_reason': 'stop',
-                                            'message': {'content': text}}]}).encode()
+            if len(posts) == 1:
+                choice = {'finish_reason': 'stop', 'message': {'content': '请打开蓝图。\n128 没问题。'}}
+            else:
+                choice = {'finish_reason': 'length', 'message': {'content': '被截断的内容'}}
+            body = json.dumps({'choices': [choice]}).encode()
             self.send_response(200)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
@@ -51,13 +53,13 @@ def services():
         unmatched = {'未命中': 'private-term'}
         cases = [
             (words, {}, fallback, 'corrected:raw'),
-            (words, words, '请打开蓝图。', 'edited'),
-            (words, words, fallback, 'corrected:rejected'),
-            (unmatched, unmatched, raw, 'rejected'),
-            (None, {}, raw, 'rejected'),
-            (words | {'Ⅳ': 'private-term'}, {}, raw, 'rejected'),
-            (words | {'Tag': 'Tag'}, {}, raw, 'rejected'),
-            (words | {'Tag': 'one', 'tag': 'two'}, {}, raw, 'rejected'),
+            (words, words, '请打开蓝图。128 没问题。', 'edited'),
+            (words, words, fallback, 'corrected:rejected:truncated'),
+            (unmatched, unmatched, raw, 'rejected:truncated'),
+            (None, {}, raw, 'rejected:truncated'),
+            (words | {'Ⅳ': 'private-term'}, {}, raw, 'rejected:truncated'),
+            (words | {'Tag': 'Tag'}, {}, raw, 'rejected:truncated'),
+            (words | {'Tag': 'one', 'tag': 'two'}, {}, raw, 'rejected:truncated'),
         ]
         single = config / 'config.json'
         doc = {
@@ -69,7 +71,8 @@ def services():
             'corrections': {'enabled': True, 'words': unmatched},
         }
         legacy_count = len(cases)
-        cases.extend([(words, unmatched, raw, 'rejected'), (words, unmatched, raw, 'rejected')])
+        cases.extend([(words, unmatched, raw, 'rejected:truncated'),
+                      (words, unmatched, raw, 'rejected:truncated')])
         for n, (entries, expected, text, reason) in enumerate(cases):
             unified = n >= legacy_count
             if n == legacy_count:

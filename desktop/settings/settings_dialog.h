@@ -51,6 +51,7 @@ signals:
   void syncRequested(WebDavSync::Mode mode);
   void skinChanged();
   void comparisonCleared();
+  void comparisonUpdated(const RecentComparison &recent);
 
 private:
   void buildUi(const RecentComparison &recent);

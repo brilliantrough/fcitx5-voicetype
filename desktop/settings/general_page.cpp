@@ -268,6 +268,10 @@ void GeneralPage::collectIni(FcitxValues &values) const {
   values.context = contextEdit->text();
 }
 #endif
+QStringList GeneralPage::hotwords() const {
+  return splitHotwords(hotwordsEdit->toPlainText());
+}
+
 bool GeneralPage::collect(QJsonObject &doc, QString &error) const {
   auto general = doc.value("general").toObject();
   general["hotwords"] =

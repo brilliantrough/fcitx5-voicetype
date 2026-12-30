@@ -403,7 +403,7 @@ void WinBar::delivered(const std::string &raw, const std::string &text,
     settings_->setRecentComparison(recent_);
   if (reason != "raw" && view_.mode == "idle") {
     view_.notice = recent_.summary;
-    notice_.start(2600);
+    notice_.start(recent_.polishFailed ? 6000 : 2600);
     refresh();
   }
 }
@@ -422,6 +422,8 @@ void WinBar::openSettings(SettingsDialog::Page page) {
       view_.notice.clear();
       refresh();
     });
+    connect(settings_, &SettingsDialog::comparisonUpdated, this,
+            [this](const RecentComparison &updated) { recent_ = updated; });
   }
   settings_->selectPage(page);
   settings_->showNormal();

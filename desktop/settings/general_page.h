@@ -20,6 +20,7 @@ public:
   GeneralPage(QSettings &prefs, bool unified);
   void load(const VoiceConfig &source);
   bool collect(QJsonObject &doc, QString &error) const;
+  QStringList hotwords() const;
 #ifndef Q_OS_WIN
   void loadIni(const FcitxValues &values, bool unified);
   void collectIni(FcitxValues &values) const;

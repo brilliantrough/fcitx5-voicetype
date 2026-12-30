@@ -5,6 +5,7 @@
 #include <QCheckBox>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QMap>
 #include <QString>
 #include <QTableWidget>
 #include <QWidget>
@@ -18,6 +19,7 @@ public:
   void loadWordBookJson();
   void pick(const QString &pickedWrongWord);
   bool saveWordBookJson(QString &error, QJsonObject *config = nullptr);
+  QMap<QString, QString> activeHints() const;
 
 signals:
   void feedback(const QString &text, const QString &kind);

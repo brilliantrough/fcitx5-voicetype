@@ -174,7 +174,7 @@ struct Host final : IWinPlatform {
     cv.notify_one();
   }
   void scheduleTimeout(uint64_t gen, uint64_t ms) override {
-    require(ms == 3200, "timeout must count original Unicode scalar values");
+    require(ms == 3500, "timeout must count original Unicode scalar values");
     generation = gen;
     deadline = Clock::now() + std::chrono::milliseconds(ms);
   }

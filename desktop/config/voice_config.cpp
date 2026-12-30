@@ -42,7 +42,7 @@ static bool validConfig(const QJsonObject &doc) {
       !fields(a["local_onnx"].toObject(), V::String,
               {"model_dir", "architecture", "device"}) ||
       !fields(a["local_onnx"].toObject(), V::Double, {"threads"}) ||
-      !fields(p, V::Bool, {"enabled"}) ||
+      !fields(p, V::Bool, {"enabled", "auto_retry"}) ||
       !fields(p, V::String, {"active_profile"}) ||
       !fields(p, V::Array, {"profiles"}) || !fields(b, V::Bool, {"enabled"}) ||
       !fields(b, V::Object, {"words"}))

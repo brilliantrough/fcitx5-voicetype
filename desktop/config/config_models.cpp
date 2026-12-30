@@ -12,15 +12,27 @@ RecentComparison RecentComparison::fromDelivery(const QString &raw,
                                                 quint64 ms) {
   RecentComparison recent;
   const QHash<QString, QString> labels{
-      {"edited", "润色完成"},     {"unchanged", "原文无需修改"},
-      {"skipped", "跳过润色"},    {"raw", "原文模式"},
-      {"draft", "仅收到草稿"},    {"timeout", "润色超时"},
-      {"rejected", "未通过检查"}, {"config", "配置异常"},
+      {"edited", "润色完成"},
+      {"unchanged", "原文无需修改"},
+      {"skipped", "跳过润色"},
+      {"raw", "原文模式"},
+      {"draft", "仅收到草稿"},
+      {"timeout", "润色超时"},
+      {"rejected", "未通过检查"},
+      {"rejected:truncated", "输出被截断"},
+      {"rejected:incomplete", "响应未正常结束"},
+      {"rejected:thinking", "思考标签异常"},
+      {"rejected:control", "含异常控制字符"},
+      {"rejected:empty", "模型返回空内容"},
+      {"config", "配置异常"},
       {"api", "接口异常"}};
   recent.raw = raw;
   recent.committed = text;
   const bool corrected = reason.startsWith("corrected:");
-  const auto result = reason.section(':', -1);
+  const QString result = corrected ? reason.mid(10) : reason;
+  recent.polishFailed = result == "timeout" || result == "api" ||
+                        result == "config" || result == "rejected" ||
+                        result.startsWith("rejected:");
   recent.summary = labels.value(result, "已用原文");
   if (corrected) {
     recent.summary = result == "raw" || result == "unchanged"

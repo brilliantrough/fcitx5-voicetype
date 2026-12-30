@@ -186,6 +186,27 @@ bool WordBookPage::saveWordBookJson(QString &error, QJsonObject *config) {
   return true;
 }
 
+QMap<QString, QString> WordBookPage::activeHints() const {
+  QMap<QString, QString> hints;
+  if (!wordBookReadable || !wordBookEnabledCheck->isChecked())
+    return hints;
+  QSet<QString> seen;
+  for (int row = 0; row < wordTable->rowCount(); ++row) {
+    const auto wrong = wordTable->item(row, 0)
+                           ? wordTable->item(row, 0)->text().trimmed()
+                           : QString();
+    const auto right = wordTable->item(row, 1)
+                           ? wordTable->item(row, 1)->text().trimmed()
+                           : QString();
+    if (!validWordBookTerm(wrong) || !validWordBookTerm(right) ||
+        wrong == right || seen.contains(wrong.toLower()))
+      continue;
+    seen.insert(wrong.toLower());
+    hints.insert(wrong, right);
+  }
+  return hints;
+}
+
 void WordBookPage::pick(const QString &pickedWrongWord) {
   wordSearchEdit->clear();
   int row = 0;

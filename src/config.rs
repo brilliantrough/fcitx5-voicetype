@@ -191,6 +191,10 @@ impl Source {
             "invalid threads"
         );
         strings(polish, &["active_profile"])?;
+        ensure!(
+            polish.get("auto_retry").is_none_or(Value::is_boolean),
+            "invalid polish auto_retry"
+        );
         if let Some(profiles) = polish.get("profiles") {
             for profile in profiles.as_array().context("invalid polish profiles")? {
                 ensure!(profile.is_object(), "invalid polish profile");
@@ -478,6 +482,11 @@ mod tests {
         doc["ui"]["preview_position"] = json!(123);
         assert!(Source::parse(doc.clone()).is_err());
         doc["ui"]["preview_position"] = json!("bar");
+        doc["polish"]["auto_retry"] = json!(true);
+        assert!(Source::parse(doc.clone()).is_ok());
+        doc["polish"]["auto_retry"] = json!("true");
+        assert!(Source::parse(doc.clone()).is_err());
+        doc["polish"]["auto_retry"] = json!(false);
         doc["polish"]["enabled"] = json!("false");
         assert!(Source::parse(doc).is_err());
         for version in [json!(null), json!(2), json!("1")] {
